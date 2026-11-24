@@ -1,0 +1,6 @@
+{
+  "name": "StudySync",
+  "description": "Low-latency synced video watching Chrome extension and Node.js sync server with shared timestamped notes, doubt flags, and Gemini AI study summaries.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
