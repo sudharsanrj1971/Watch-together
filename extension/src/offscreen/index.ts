@@ -5,6 +5,7 @@ import {
   createActionId,
   decideDriftCorrection,
   getSyncHealthStatus,
+  normalizePlaybackRate,
 } from '../shared/syncEngine.ts';
 import type {
   ClientWireMessage,
@@ -28,8 +29,8 @@ let debugMode = false;
 const clock = new ClockSyncManager({ initialRounds: 8, keepBestCount: 5, emaAlpha: 0.25 });
 
 let phase: ConnectionPhase = 'disconnected';
-let serverUrl = 'ws://localhost:8080';
-let displayName = 'Student';
+let serverUrl = 'ws://localhost:3000/ws';
+let displayName = 'Guest';
 let activeRoomCode: string | null = null;
 let sessionToken: string | null = null;
 let snapshot: RoomSnapshot | null = null;
@@ -487,6 +488,30 @@ function handleServerMessage(msg: ServerWireMessage): void {
 
     case 'host_transfer': {
       if (!snapshot) return;
+      const members =
+        msg.members ??
+        snapshot.members.map((m) => ({
+          ...m,
+          isHost: m.id === msg.newHostId,
+          role:
+            m.id === msg.newHostId
+              ? ('host' as const)
+              : m.role === 'host'
+                ? ('moderator' as const)
+                : m.role,
+        }));
+      snapshot = { ...snapshot, members };
+      const memberIds = new Set(members.map((m) => m.id));
+      for (const id of typingMap.keys()) {
+        if (!memberIds.has(id)) typingMap.delete(id);
+      }
+      scheduleTypingSweep();
+      pushStatusToSidePanel();
+      break;
+    }
+
+    case 'members_update': {
+      if (!snapshot || !msg.members) return;
       snapshot = { ...snapshot, members: msg.members };
       const memberIds = new Set(msg.members.map((m) => m.id));
       for (const id of typingMap.keys()) {
@@ -497,14 +522,54 @@ function handleServerMessage(msg: ServerWireMessage): void {
       break;
     }
 
-    case 'members_update': {
+    case 'user_joined':
+    case 'user_reconnected': {
       if (!snapshot) return;
-      snapshot = { ...snapshot, members: msg.members };
-      const memberIds = new Set(msg.members.map((m) => m.id));
-      for (const id of typingMap.keys()) {
-        if (!memberIds.has(id)) typingMap.delete(id);
-      }
+      const exists = snapshot.members.some((m) => m.id === msg.member.id);
+      const members = exists
+        ? snapshot.members.map((m) => (m.id === msg.member.id ? msg.member : m))
+        : [...snapshot.members, msg.member];
+      snapshot = { ...snapshot, members };
+      pushStatusToSidePanel();
+      break;
+    }
+
+    case 'user_left': {
+      if (!snapshot) return;
+      typingMap.delete(msg.memberId);
+      const members = snapshot.members
+        .filter((m) => m.id !== msg.memberId)
+        .map((m) =>
+          msg.newHostId && m.id === msg.newHostId
+            ? { ...m, isHost: true, role: 'host' as const }
+            : m
+        );
+      snapshot = { ...snapshot, members };
       scheduleTypingSweep();
+      pushStatusToSidePanel();
+      break;
+    }
+
+    case 'presence_update': {
+      if (!snapshot) return;
+      snapshot = {
+        ...snapshot,
+        members: snapshot.members.map((m) =>
+          m.id === msg.patch.id ? { ...m, ...msg.patch } : m
+        ),
+      };
+      pushStatusToSidePanel();
+      break;
+    }
+
+    case 'role_updated': {
+      if (!snapshot) return;
+      snapshot = {
+        ...snapshot,
+        members: snapshot.members.map((m) =>
+          m.id === msg.memberId ? { ...m, role: msg.role, isHost: msg.isHost } : m
+        ),
+      };
       pushStatusToSidePanel();
       break;
     }
@@ -789,6 +854,10 @@ function handleSidePanelMessage(msg: SidePanelToOffscreenMessage): void {
       sendWs({ type: 'chat_react', messageId: msg.messageId, emoji: msg.emoji });
       break;
     }
+    case 'send_player_reaction': {
+      sendWs({ type: 'player_react', emoji: msg.emoji });
+      break;
+    }
     case 'set_typing': {
       sendWs({ type: 'typing_status', isTyping: msg.isTyping });
       break;
@@ -835,6 +904,20 @@ function handleSidePanelMessage(msg: SidePanelToOffscreenMessage): void {
           rate: snapshot?.state.playbackRate ?? 1,
           offsetMs: clock.getOffsetMs(),
           actionId: createActionId(),
+        });
+      }
+      break;
+    }
+    case 'set_rate': {
+      if (snapshot && canSelfControl()) {
+        const rate = normalizePlaybackRate(msg.rate);
+        const pos = computeExpectedPositionSec(snapshot.state, clock.serverNow());
+        sendWs({
+          type: 'rate',
+          rate,
+          position: pos,
+          actionId: createActionId(),
+          version: snapshot.state.version,
         });
       }
       break;

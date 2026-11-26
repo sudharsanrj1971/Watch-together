@@ -24,6 +24,7 @@ export function RoomLobby({
   onAttachActiveTab,
 }: RoomLobbyProps) {
   const [joinCode, setJoinCode] = useState('');
+  const [logoFailed, setLogoFailed] = useState(false);
 
   function handleJoinSubmit(e: FormEvent) {
     e.preventDefault();
@@ -34,12 +35,25 @@ export function RoomLobby({
 
   return (
     <div className="p-4 space-y-4 overflow-y-auto h-full">
-      <div className="space-y-1">
-        <h1 className="text-lg font-bold tracking-tight text-slate-100">StudySync</h1>
-        <p className="text-xs text-slate-400 leading-relaxed">
-          Watch lectures together in sub-80ms sync with shared timestamped notes, doubt heatmaps,
-          and AI study summaries.
-        </p>
+      <div className="flex items-start gap-3">
+        {!logoFailed && (
+          <span className="w-11 h-11 rounded-xl bg-white border border-white/15 overflow-hidden shrink-0 inline-flex items-center justify-center p-0.5 shadow-sm">
+            <img
+              src="./icons/icon128.png"
+              alt="Watch Together logo"
+              draggable={false}
+              onError={() => setLogoFailed(true)}
+              className="w-full h-full object-contain block"
+            />
+          </span>
+        )}
+        <div className="space-y-1 min-w-0">
+          <h1 className="text-lg font-bold tracking-tight text-slate-100">Watch Together</h1>
+          <p className="text-xs text-slate-400 leading-relaxed">
+            Different locations. Same entertainment. Watch movies, live sports, and YouTube in
+            sub-80ms sync with live chat and reactions.
+          </p>
+        </div>
       </div>
 
       {/* Active tab video detector */}
@@ -66,7 +80,7 @@ export function RoomLobby({
         ) : (
           <div className="text-[11px] text-slate-400">
             Open YouTube or click <strong className="text-slate-200">Attach to Tab</strong> on any
-            HTML5 video page.
+            supported HTML5 video page.
           </div>
         )}
       </div>
@@ -92,7 +106,7 @@ export function RoomLobby({
             maxLength={32}
             value={prefs.displayName}
             onChange={(e) => onSavePrefs({ ...prefs, displayName: e.target.value })}
-            placeholder="e.g. Aarav"
+            placeholder="e.g. Arjun"
             className="w-full rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
           />
         </div>
@@ -106,7 +120,7 @@ export function RoomLobby({
             type="url"
             value={prefs.serverUrl}
             onChange={(e) => onSavePrefs({ ...prefs, serverUrl: e.target.value })}
-            placeholder="ws://localhost:8080"
+            placeholder="ws://localhost:3000/ws"
             className="w-full font-mono rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
           />
         </div>
@@ -119,7 +133,7 @@ export function RoomLobby({
         className="w-full inline-flex items-center justify-center gap-2 rounded-md bg-sky-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50 transition-colors cursor-pointer"
       >
         <PlusCircle className="h-4 w-4" aria-hidden="true" />
-        {connecting ? 'Connecting...' : 'Create Study Room'}
+        {connecting ? 'Connecting...' : 'Create Watch Party'}
       </button>
 
       <div className="relative flex items-center py-1">

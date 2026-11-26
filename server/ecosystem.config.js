@@ -1,18 +1,20 @@
+const hasRedis = Boolean(process.env.REDIS_URL && process.env.REDIS_URL.trim());
+
 module.exports = {
   apps: [
     {
-      name: 'studysync-server',
+      name: 'watch-together-server',
       script: './dist/index.js',
-      // Single instance required because room state is stored in-memory
-      instances: 1,
-      exec_mode: 'fork',
+      // Use cluster mode across all CPU cores when REDIS_URL is configured for Socket.IO Redis Adapter + atomic admission.
+      // Without REDIS_URL, stay on 1 fork instance using the built-in in-memory coordinator.
+      instances: hasRedis ? 'max' : 1,
+      exec_mode: hasRedis ? 'cluster' : 'fork',
       autorestart: true,
       watch: false,
       max_memory_restart: '512M',
       env: {
         NODE_ENV: 'production',
         PORT: 8080,
-        AZURE_REGION: 'centralindia',
       },
       error_file: './logs/err.log',
       out_file: './logs/out.log',

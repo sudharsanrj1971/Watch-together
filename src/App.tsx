@@ -1,1420 +1,1014 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import {
-  Camera,
-  Check,
-  CheckSquare,
-  Copy,
-  Download,
-  Link2,
-  LogOut,
-  Moon,
-  Pause,
-  Play,
-  RefreshCw,
-  Square,
-  Sun,
-  X,
-} from 'lucide-react';
-import {
-  buildMarkdownExport,
-  formatTimestamp,
-  formatTypingStatus,
-  isSafeHttpUrl,
-  isSafeThumbnailDataUrl,
-} from '../extension/src/shared/sanitize.ts';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Clock, Lock, LogIn, Plus, RefreshCw, Users, WifiOff, X } from 'lucide-react';
 import { createActionId } from '../extension/src/shared/syncEngine.ts';
-import type { ReactionEmoji } from '../extension/src/shared/types.ts';
-import { LectureCanvasPlayer } from './components/LectureCanvasPlayer.tsx';
-import { getDefaultWsUrl, useStudySyncClient } from './hooks/useStudySyncClient.ts';
+import type {
+  ControlMode,
+  EntertainmentState,
+  PartyCategory,
+  QueueItem,
+  ReactionEmoji,
+  RepeatMode,
+  VideoSourceKind,
+} from '../extension/src/shared/types.ts';
+import { NavigationOverlays, type NavSection } from './components/NavigationOverlays.tsx';
+import { QueueShelf } from './components/QueueShelf.tsx';
+import { RightSidebar, type SidebarTab } from './components/RightSidebar.tsx';
+import { TopBar } from './components/TopBar.tsx';
+import { VideoPlayerStage } from './components/VideoPlayerStage.tsx';
+import { VideoSourceBar } from './components/VideoSourceBar.tsx';
+import {
+  WatchPartyModals,
+  type ActiveModalType,
+  type DestructiveConfirmState,
+  type WatchPartySettingsState,
+} from './components/WatchPartyModals.tsx';
+import {
+  getDefaultWsUrl,
+  useStudySyncClient,
+  type ExternalPlayerBridge,
+} from './hooks/useStudySyncClient.ts';
+import { useWebRTCHangout } from './hooks/useWebRTCHangout.ts';
+import {
+  DEFAULT_BIG_BUCK_BUNNY_URL,
+  type CuratedStreamItem,
+  type RecentRoomEntry,
+  type SavedFriend,
+  type SavedPlaylist,
+} from './utils/entertainmentCatalog.ts';
+import { extractYouTubeVideoId } from './utils/videoSource.ts';
 
-type PanelTab = 'notes' | 'doubts' | 'chat' | 'summary';
+const DEFAULT_SETTINGS: WatchPartySettingsState = {
+  theme: 'dark',
+  defaultVolume: 0.85,
+  defaultSpeed: 1,
+  waitForBuffering: true,
+  showActionToasts: true,
+  soundAlerts: true,
+  joinLeaveAlerts: true,
+  hideActivityStatus: false,
+  micDeviceId: 'default',
+  speakerDeviceId: 'default',
+};
 
-const AVATAR_COLORS = ['#6d4aff', '#0ea5e9', '#ec4899', '#f59e0b', '#10b981', '#8b5cf6'];
-const REACTIONS: ReactionEmoji[] = ['👍', '💡', '❓', '🔥'];
+const DEFAULT_PARTY: EntertainmentState = {
+  category: 'movie',
+  countdownEndAt: null,
+  intermission: false,
+  spoilerFree: false,
+  movieRatings: {},
+  sportType: 'football',
+  teamA: 'Home FC',
+  teamB: 'Away United',
+  teamVotes: {},
+  activePoll: null,
+  activeGame: null,
+};
+
+function readStoredJson<T>(key: string, fallback: T): T {
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeStoredJson(key: string, value: unknown): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export default function App() {
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    if (typeof window === 'undefined') return 'light';
-    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  const [userName, setUserName] = useState(() => {
+    if (typeof window === 'undefined') return 'Arjun';
+    return localStorage.getItem('studysync_name') || 'Arjun';
   });
-
-  const [displayName, setDisplayName] = useState('You');
-  const [joinCode, setJoinCode] = useState(() => {
+  const [avatarAccent, setAvatarAccent] = useState(() => {
+    if (typeof window === 'undefined') return '#3B82F6';
+    return localStorage.getItem('wt_avatar_accent') || '#3B82F6';
+  });
+  const [statusText, setStatusText] = useState(() => {
     if (typeof window === 'undefined') return '';
-    return new URLSearchParams(window.location.search).get('room')?.toUpperCase() ?? '';
+    return localStorage.getItem('wt_status_text') || '';
   });
-  const [customVideoUrl, setCustomVideoUrl] = useState('');
-  const [customVideoTitle, setCustomVideoTitle] = useState('Lecture 7 · Binary Trees Explained');
-  const [showVideoPicker, setShowVideoPicker] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<PanelTab>('notes');
-  const [composeText, setComposeText] = useState('');
-  const [pendingThumbnail, setPendingThumbnail] = useState<{
-    dataUrl: string;
-    timestampSec: number;
-  } | null>(null);
-  const [anonymousDoubt, setAnonymousDoubt] = useState(true);
-  const [copiedInvite, setCopiedInvite] = useState(false);
-  const [sessionEnded, setSessionEnded] = useState(false);
-  const [checkedChecklist, setCheckedChecklist] = useState<Record<number, boolean>>({});
-  const [reactionBursts, setReactionBursts] = useState<Record<string, number>>({});
+  const [settings, setSettings] = useState<WatchPartySettingsState>(() => ({
+    ...DEFAULT_SETTINGS,
+    ...readStoredJson<Partial<WatchPartySettingsState>>('studysync_wp_settings', {}),
+  }));
+
+  const [recentlyPlayed, setRecentlyPlayed] = useState<QueueItem[]>(() =>
+    readStoredJson<QueueItem[]>('wt_recently_played', [])
+  );
+  const [savedPlaylists, setSavedPlaylists] = useState<SavedPlaylist[]>(() =>
+    readStoredJson<SavedPlaylist[]>('wt_saved_playlists', [])
+  );
+  const [recentRooms, setRecentRooms] = useState<RecentRoomEntry[]>(() =>
+    readStoredJson<RecentRoomEntry[]>('wt_recent_rooms', [])
+  );
+  const [friends, setFriends] = useState<SavedFriend[]>(() =>
+    readStoredJson<SavedFriend[]>('wt_friends', [
+      { id: 'f-priya', name: 'Priya', code: 'WT-PR92', status: 'Loves sci-fi nights', accent: '#8B5CF6' },
+      { id: 'f-rohan', name: 'Rohan', code: 'WT-RO41', status: 'Matchday regular', accent: '#10B981' },
+    ])
+  );
+  const myFriendCode = useMemo(() => {
+    if (typeof window === 'undefined') return 'WT-ARJN';
+    const existing = localStorage.getItem('wt_friend_code');
+    if (existing) return existing;
+    const created = `WT-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    try {
+      localStorage.setItem('wt_friend_code', created);
+    } catch {
+      // ignore
+    }
+    return created;
+  }, []);
+
+  const [activeNav, setActiveNav] = useState<NavSection>('home');
+  const [activeModal, setActiveModal] = useState<ActiveModalType>(null);
+  const [destructiveConfirm, setDestructiveConfirm] = useState<DestructiveConfirmState | null>(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('chat');
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
+  const [theaterMode, setTheaterMode] = useState(false);
+  const [loopPlayback, setLoopPlayback] = useState(false);
+  const [localFileUrl, setLocalFileUrl] = useState<string | null>(null);
+  const [videoDurationSec, setVideoDurationSec] = useState(596);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const lectureCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const composeInputRef = useRef<HTMLTextAreaElement | null>(null);
-  const isTypingRef = useRef(false);
-  const lastTypingSentAtRef = useRef(0);
-  const typingStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const prevReactionCountsRef = useRef<Map<string, number>>(new Map());
-  const reactionBurstTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
-  const recentLocalReactionBurstsRef = useRef<Map<string, number>>(new Map());
-  const [videoDurationSec, setVideoDurationSec] = useState(480);
+  const youtubeBridgeRef = useRef<ExternalPlayerBridge | null>(null);
+  const sourceInputRef = useRef<HTMLInputElement | null>(null);
+  const autoJoinedRef = useRef(false);
+  const prevChatLenRef = useRef(0);
 
-  // Determine whether the active room uses a direct HTML5 video URL
   const [activeRoomVideoUrl, setActiveRoomVideoUrl] = useState('');
-  const hasExternalVideo = Boolean(activeRoomVideoUrl && isSafeHttpUrl(activeRoomVideoUrl));
+  const effectiveVideoUrl = localFileUrl || activeRoomVideoUrl;
+  const isYouTube = Boolean(effectiveVideoUrl && extractYouTubeVideoId(effectiveVideoUrl));
+  const hasExternalVideo = Boolean(effectiveVideoUrl && !isYouTube);
 
   const sync = useStudySyncClient({
     videoRef,
+    youtubeBridgeRef,
+    isYouTube,
     hasExternalVideo,
     defaultDurationSec: videoDurationSec,
   });
 
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-  }, [theme]);
-
-  useEffect(() => {
-    const url = sync.snapshot?.state.videoUrl ?? '';
-    setActiveRoomVideoUrl(url);
-    if (sync.snapshot?.state.durationSec && sync.snapshot.state.durationSec > 0) {
-      setVideoDurationSec(sync.snapshot.state.durationSec);
-    }
-  }, [sync.snapshot?.state.videoUrl, sync.snapshot?.state.durationSec]);
-
-  function clearLocalTyping() {
-    if (typingStopTimerRef.current) {
-      clearTimeout(typingStopTimerRef.current);
-      typingStopTimerRef.current = null;
-    }
-    if (isTypingRef.current) {
-      isTypingRef.current = false;
-      sync.setTypingStatus(false);
-    }
-  }
-
-  useEffect(() => {
-    if (activeTab !== 'chat') {
-      clearLocalTyping();
-    }
-  }, [activeTab]);
-
-  useEffect(() => {
-    return () => {
-      if (typingStopTimerRef.current) clearTimeout(typingStopTimerRef.current);
-      for (const timer of reactionBurstTimersRef.current.values()) {
-        clearTimeout(timer);
-      }
-      reactionBurstTimersRef.current.clear();
-    };
-  }, []);
-
-  function triggerReactionBurst(messageId: string, emoji: ReactionEmoji, isLocalClick = false) {
-    const key = `${messageId}:${emoji}`;
-    if (isLocalClick) {
-      recentLocalReactionBurstsRef.current.set(key, Date.now());
-    }
-    setReactionBursts((prev) => ({ ...prev, [key]: (prev[key] ?? 0) + 1 }));
-    const existing = reactionBurstTimersRef.current.get(key);
-    if (existing) clearTimeout(existing);
-    const timer = setTimeout(() => {
-      reactionBurstTimersRef.current.delete(key);
-      setReactionBursts((prev) => {
-        if (!(key in prev)) return prev;
-        const next = { ...prev };
-        delete next[key];
-        return next;
-      });
-    }, 720);
-    reactionBurstTimersRef.current.set(key, timer);
-  }
-
-  useEffect(() => {
-    const chatMessages = sync.snapshot?.chat ?? [];
-    const prevCounts = prevReactionCountsRef.current;
-    const nextCounts = new Map<string, number>();
-    const increased: Array<{ messageId: string; emoji: ReactionEmoji }> = [];
-
-    for (const msg of chatMessages) {
-      for (const emoji of REACTIONS) {
-        const key = `${msg.id}:${emoji}`;
-        const count = msg.reactions[emoji]?.length ?? 0;
-        nextCounts.set(key, count);
-        const prev = prevCounts.get(key);
-        if (prev !== undefined && count > prev) {
-          const localAt = recentLocalReactionBurstsRef.current.get(key);
-          if (localAt && Date.now() - localAt < 600) {
-            recentLocalReactionBurstsRef.current.delete(key);
-          } else {
-            increased.push({ messageId: msg.id, emoji });
-          }
-        }
-      }
-    }
-
-    prevReactionCountsRef.current = nextCounts;
-    for (const item of increased) {
-      triggerReactionBurst(item.messageId, item.emoji);
-    }
-  }, [sync.snapshot?.chat]);
-
-  function toggleTheme() {
-    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
-  }
-
-  function handleCreateRoom() {
-    setSessionEnded(false);
-    sync.joinOrCreate({
-      name: displayName,
-      serverUrl: getDefaultWsUrl(),
-      videoTitle: customVideoTitle.trim() || 'Lecture 7 · Binary Trees Explained',
-      videoUrl: isSafeHttpUrl(customVideoUrl.trim()) ? customVideoUrl.trim() : '',
-    });
-  }
-
-  function handleJoinRoom(e: FormEvent) {
-    e.preventDefault();
-    const code = joinCode.trim().toUpperCase();
-    if (code.length !== 6) return;
-    setSessionEnded(false);
-    sync.joinOrCreate({
-      name: displayName,
-      roomCode: code,
-      serverUrl: getDefaultWsUrl(),
-    });
-  }
-
-  function handleCopyInvite() {
-    if (!sync.snapshot) return;
-    const url = new URL(window.location.href);
-    url.searchParams.set('room', sync.snapshot.roomCode);
-    navigator.clipboard?.writeText(sync.snapshot.roomCode).catch(() => {});
-    window.history.replaceState({}, '', url.toString());
-    setCopiedInvite(true);
-    sync.showToast(`Room ${sync.snapshot.roomCode} copied`);
-    setTimeout(() => setCopiedInvite(false), 1800);
-  }
-
-  function handleCaptureFrame() {
-    if (!sync.snapshot) return;
-    const sourceEl: HTMLVideoElement | HTMLCanvasElement | null = hasExternalVideo
-      ? videoRef.current
-      : lectureCanvasRef.current;
-
-    if (!sourceEl) {
-      sync.showToast('No active video frame available');
-      return;
-    }
-
-    const canvas = document.createElement('canvas');
-    canvas.width = 160;
-    canvas.height = 90;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    try {
-      ctx.drawImage(sourceEl, 0, 0, canvas.width, canvas.height);
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.6);
-      const ts = Math.floor(sync.currentTimeSec);
-      setPendingThumbnail({ dataUrl, timestampSec: ts });
-      setActiveTab('notes');
-      sync.showToast(`Captured frame at ${formatTimestamp(ts)}`);
-      setTimeout(() => composeInputRef.current?.focus(), 0);
-    } catch {
-      sync.showToast('External video host blocks frame capture (CORS)');
-    }
-  }
-
-  function handleSaveNote() {
-    if (!sync.snapshot) return;
-    const text = composeText.trim() || (pendingThumbnail ? 'Visual frame reference' : '');
-    if (!text) {
-      sync.showToast('Write a quick thought first');
-      return;
-    }
-    if (activeTab === 'chat') {
-      clearLocalTyping();
-      sync.sendChat(text);
-      setComposeText('');
-      return;
-    }
-    const targetTs = pendingThumbnail ? pendingThumbnail.timestampSec : Math.floor(sync.currentTimeSec);
-    sync.addNote(targetTs, text, pendingThumbnail?.dataUrl);
-    setComposeText('');
-    setPendingThumbnail(null);
-    setActiveTab('notes');
-    sync.showToast(`Note saved at ${formatTimestamp(targetTs)}`);
-  }
-
-  function handleFlagDoubt() {
-    if (!sync.snapshot) return;
-    const text = composeText.trim() || 'Lost me here, can we revisit?';
-    sync.addFlag(Math.floor(sync.currentTimeSec), text, anonymousDoubt);
-    setComposeText('');
-    setActiveTab('doubts');
-    sync.showToast(
-      anonymousDoubt ? 'Doubt flagged anonymously' : `Doubt flagged at ${formatTimestamp(sync.currentTimeSec)}`
-    );
-  }
-
-  function handleEndAndSummarize() {
-    if (!sync.snapshot) return;
-    setSessionEnded(true);
-    sync.pauseRoom();
-    setActiveTab('summary');
-    sync.requestSummary(true);
-  }
-
-  function handleExportMarkdown() {
-    if (!sync.snapshot) return;
-    const md = buildMarkdownExport(sync.snapshot);
-    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `studysync-${sync.snapshot.roomCode.toLowerCase()}-notes.md`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-    sync.showToast('Exported Markdown notes');
-  }
-
   const snapshot = sync.snapshot;
-  const durationSec = snapshot?.state.durationSec || videoDurationSec || 480;
   const selfMember = snapshot?.members.find((m) => m.id === snapshot.selfId);
   const isHost = Boolean(selfMember?.isHost);
   const canControl = Boolean(snapshot && (snapshot.settings.controlMode === 'everyone' || isHost));
 
-  const sortedNotes = snapshot
-    ? [...snapshot.notes].sort((a, b) => a.timestampSec - b.timestampSec)
-    : [];
-  const sortedFlags = snapshot
-    ? [...snapshot.flags].sort((a, b) => a.timestampSec - b.timestampSec)
-    : [];
+  const hangout = useWebRTCHangout({
+    roomCode: snapshot?.roomCode ?? null,
+    sessionToken: snapshot?.sessionToken ?? null,
+    selfId: snapshot?.selfId ?? '',
+    members: snapshot?.members ?? [],
+    isSelfMutedByHost: Boolean(selfMember?.muted),
+    micDeviceId: settings.micDeviceId,
+    sendVoiceState: sync.sendVoiceState,
+    sendRtcSignal: sync.sendRtcSignal,
+    setRtcSignalHandler: sync.setRtcSignalHandler,
+    onToast: sync.showToast,
+  });
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = settings.theme;
+  }, [settings.theme]);
+
+  function updateLocalSettings(patch: Partial<WatchPartySettingsState>) {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      writeStoredJson('studysync_wp_settings', next);
+      return next;
+    });
+  }
+
+  function handleUpdateUserName(nextName: string) {
+    setUserName(nextName);
+    try {
+      localStorage.setItem('studysync_name', nextName);
+    } catch {
+      // ignore
+    }
+    if (snapshot && nextName.trim()) {
+      sync.updateProfile({ name: nextName.trim() });
+    }
+  }
+
+  // Auto-join room from URL ?room=XXXXXX&invite=... or create live Watch Together party immediately
+  useEffect(() => {
+    if (autoJoinedRef.current) return;
+    autoJoinedRef.current = true;
+    const params = new URLSearchParams(window.location.search);
+    const roomParam = params.get('room')?.trim().toUpperCase();
+    const inviteToken = params.get('invite')?.trim() || undefined;
+    sync.joinOrCreate({
+      name: userName.trim() || 'Arjun',
+      roomCode: roomParam && /^[A-Z0-9]{6}$/.test(roomParam) ? roomParam : undefined,
+      inviteToken,
+      serverUrl: getDefaultWsUrl(),
+      roomName: 'Midnight Watch Lounge',
+      category: 'movie',
+      avatarAccent,
+      statusText,
+      videoTitle: 'Movie Night · Big Buck Bunny',
+      videoUrl: roomParam ? undefined : DEFAULT_BIG_BUCK_BUNNY_URL,
+    });
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Track active video URL, duration, and Recently Played list
+  useEffect(() => {
+    const url = sync.snapshot?.state.videoUrl ?? '';
+    const title = sync.snapshot?.state.videoTitle ?? '';
+    const dur = sync.snapshot?.state.durationSec ?? 0;
+    setActiveRoomVideoUrl(url);
+    if (url && localFileUrl) {
+      URL.revokeObjectURL(localFileUrl);
+      setLocalFileUrl(null);
+    }
+    if (dur > 0) {
+      setVideoDurationSec(dur);
+    }
+    if (url && title) {
+      const kind: VideoSourceKind = extractYouTubeVideoId(url) ? 'youtube' : 'mp4';
+      setRecentlyPlayed((prev) => {
+        const filtered = prev.filter((item) => item.videoUrl !== url);
+        const next: QueueItem[] = [
+          {
+            id: `hist-${Date.now()}`,
+            title,
+            videoUrl: url,
+            videoId: sync.snapshot?.state.videoId || url,
+            durationSec: dur || 596,
+            sourceKind: kind,
+            addedBy: 'History',
+          },
+          ...filtered,
+        ].slice(0, 12);
+        writeStoredJson('wt_recently_played', next);
+        return next;
+      });
+    }
+  }, [sync.snapshot?.state.videoUrl, sync.snapshot?.state.videoTitle, sync.snapshot?.state.durationSec, sync.snapshot?.state.videoId, localFileUrl]);
+
+  // Persist URL query param & My Rooms history
+  useEffect(() => {
+    if (!sync.snapshot?.roomCode) return;
+    const code = sync.snapshot.roomCode;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('room') !== code) {
+      url.searchParams.set('room', code);
+      window.history.replaceState({}, '', url.toString());
+    }
+    const entry: RecentRoomEntry = {
+      roomCode: code,
+      roomName: sync.snapshot.settings.roomName || 'Watch Together Party',
+      category: sync.snapshot.party?.category ?? sync.snapshot.settings.category ?? 'movie',
+      lastVisitedAt: Date.now(),
+    };
+    setRecentRooms((prev) => {
+      const next = [entry, ...prev.filter((r) => r.roomCode !== code)].slice(0, 12);
+      writeStoredJson('wt_recent_rooms', next);
+      return next;
+    });
+  }, [sync.snapshot?.roomCode, sync.snapshot?.settings.roomName, sync.snapshot?.party?.category, sync.snapshot?.settings.category]);
+
+  // Track unread chat messages when chat tab isn't focused
+  useEffect(() => {
+    const messages = sync.snapshot?.chat ?? [];
+    const delta = messages.length - prevChatLenRef.current;
+    prevChatLenRef.current = messages.length;
+    if (delta > 0 && (sidebarTab !== 'chat' || sidebarCollapsed)) {
+      setUnreadChatCount((c) => c + delta);
+    }
+  }, [sidebarCollapsed, sidebarTab, sync.snapshot?.chat]);
+
+  useEffect(() => {
+    if (sidebarTab === 'chat' && !sidebarCollapsed) {
+      setUnreadChatCount(0);
+    }
+  }, [sidebarCollapsed, sidebarTab]);
+
+  const activeDurationSec = sync.durationValid
+    ? sync.durationSec
+    : snapshot?.state.durationSec || videoDurationSec || 596;
+
+  // Global keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (activeModal || destructiveConfirm || activeNav !== 'home') return;
+
+      const key = e.key.toLowerCase();
+      if (key === ' ' || key === 'k') {
+        e.preventDefault();
+        if (canControl) sync.togglePlayPause();
+      } else if (key === 'j' || e.key === 'ArrowLeft') {
+        e.preventDefault();
+        if (snapshot) sync.seekRoom(Math.max(0, sync.currentTimeSec - 10));
+      } else if (key === 'l' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        if (snapshot) sync.seekRoom(Math.min(activeDurationSec, sync.currentTimeSec + 10));
+      } else if (key === 't') {
+        setTheaterMode((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeDurationSec, activeModal, activeNav, canControl, destructiveConfirm, snapshot, sync]);
+
+  useEffect(() => {
+    return () => {
+      if (localFileUrl) URL.revokeObjectURL(localFileUrl);
+    };
+  }, [localFileUrl]);
+
+  async function handleCopyInviteLink() {
+    if (!snapshot) return;
+    const fallbackUrl = `${window.location.origin}${window.location.pathname}?room=${snapshot.roomCode}`;
+    const signedUrl = (await sync.createSignedInviteLink()) || fallbackUrl;
+    navigator.clipboard?.writeText(signedUrl).catch(() => {});
+    sync.showToast(`Copied invite link for #${snapshot.roomCode}`);
+  }
+
+  function handleCycleRepeat() {
+    const cur: RepeatMode = snapshot?.settings.repeatMode ?? 'off';
+    const next: RepeatMode = cur === 'off' ? 'all' : cur === 'all' ? 'one' : 'off';
+    sync.updateQueueSettings({ repeatMode: next });
+  }
+
+  function handleVideoEnded() {
+    if (!snapshot || !canControl) return;
+    const q = snapshot.queue ?? [];
+    const curIdx = snapshot.activeQueueIndex ?? 0;
+    const repeat = snapshot.settings.repeatMode ?? 'off';
+    const shuffle = Boolean(snapshot.settings.shuffle);
+
+    if (repeat === 'one' || loopPlayback) {
+      sync.seekRoom(0);
+      return;
+    }
+    if (q.length <= 1) {
+      if (repeat === 'all') sync.seekRoom(0);
+      return;
+    }
+    if (shuffle) {
+      const candidates = q.map((_, idx) => idx).filter((i) => i !== curIdx);
+      const nextIdx = candidates[Math.floor(Math.random() * candidates.length)];
+      sync.playQueueIndex(nextIdx);
+      return;
+    }
+    const nextIdx = curIdx + 1;
+    if (nextIdx < q.length) {
+      sync.playQueueIndex(nextIdx);
+    } else if (repeat === 'all') {
+      sync.playQueueIndex(0);
+    }
+  }
+
+  function handleLoadCuratedItem(item: CuratedStreamItem) {
+    if (!snapshot) return;
+    if (localFileUrl) {
+      URL.revokeObjectURL(localFileUrl);
+      setLocalFileUrl(null);
+    }
+    sync.addQueueItem(
+      {
+        title: item.title,
+        videoUrl: item.videoUrl,
+        videoId: item.videoId,
+        durationSec: item.durationSec,
+        thumbnailUrl: item.thumbnailUrl,
+        sourceKind: item.sourceKind,
+      },
+      true
+    );
+    sync.showToast(`Now streaming: ${item.title}`);
+  }
+
+  const roomName = snapshot?.settings.roomName || 'Midnight Watch Lounge';
+  const party = snapshot?.party ?? DEFAULT_PARTY;
+  const durationSec = sync.durationValid
+    ? sync.durationSec
+    : snapshot?.state.durationSec || videoDurationSec || 596;
+  const queue = snapshot?.queue ?? [];
+  const activeQueueIndex = snapshot?.activeQueueIndex ?? 0;
 
   return (
-    <div className="min-h-screen relative">
-      <div className="aurora" />
-      <div className="blob blob-1" />
-      <div className="blob blob-2" />
+    <div
+      className="min-h-screen flex flex-col"
+      style={{ backgroundColor: 'var(--bg-canvas)', color: 'var(--text-primary)' }}
+    >
+      {/* Top Bar */}
+      <TopBar
+        roomName={roomName}
+        roomCode={snapshot?.roomCode ?? null}
+        category={party.category}
+        locked={Boolean(snapshot?.settings.locked)}
+        phase={sync.phase}
+        rttMs={sync.metrics.rttMs}
+        memberCount={snapshot?.members.length ?? 0}
+        maxCapacity={snapshot?.settings.maxCapacity ?? 100}
+        waitingCount={snapshot?.waitingMembers?.length ?? 0}
+        userName={userName}
+        avatarAccent={avatarAccent}
+        isHost={isHost}
+        notifications={sync.notifications}
+        activeNav={activeNav}
+        onSelectNav={setActiveNav}
+        onMarkAllRead={sync.markAllNotificationsRead}
+        onOpenInvite={() => setActiveModal(snapshot ? 'invite' : 'create')}
+        onOpenCreateRoom={() => setActiveModal('create')}
+        onOpenJoinRoom={() => setActiveModal('join')}
+        onOpenSettings={() => setActiveModal('settings')}
+        onOpenRoomManagement={() => setActiveModal('manage')}
+        onLeaveRoom={() => {
+          hangout.stopHardware();
+          sync.leaveRoom();
+        }}
+      />
 
-      {/* Top Navigation when in lobby, or full workspace when connected */}
-      {!snapshot ? (
-        <div className="max-w-5xl mx-auto px-5 py-6 space-y-8">
-          <header className="glass-surface px-5 py-3 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3 font-bold tracking-tight">
-              <span
-                className="w-9 h-9 rounded-[11px] flex items-center justify-center text-white"
-                style={{ background: 'linear-gradient(135deg, var(--acc), var(--acc2))' }}
-                aria-hidden="true"
-              >
-                <RefreshCw className="w-4 h-4" />
-              </span>
-              <span>StudySync</span>
-            </div>
-
+      {/* Room Full Notice Banner */}
+      {sync.roomFullNotice && (
+        <div
+          role="alert"
+          className="px-4 sm:px-6 py-2.5 border-b flex flex-wrap items-center justify-between gap-3 text-[13px] bg-rose-500/15"
+          style={{ borderColor: 'rgba(239, 68, 68, 0.35)' }}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Users className="w-4 h-4 text-rose-400 shrink-0" aria-hidden="true" />
+            <span className="truncate font-medium text-rose-100">{sync.roomFullNotice}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={toggleTheme}
-              aria-label="Toggle light or dark theme"
-              className="glass-btn glass-elevated rounded-full px-4 min-h-[44px] inline-flex items-center gap-2 text-sm font-medium cursor-pointer"
+              onClick={() => setActiveModal('create')}
+              className="rounded-[10px] px-3 py-1 text-[12px] font-semibold text-white bg-[#3B82F6] hover:bg-[#2563EB] cursor-pointer"
             >
-              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-              <span>{theme === 'dark' ? 'Light' : 'Dark'}</span>
+              Start Your Own Party
             </button>
-          </header>
-
-          <main className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            <section className="lg:col-span-7 glass-surface p-7 space-y-5">
-              <div className="space-y-2">
-                <h1 className="text-3xl sm:text-4xl font-bold tracking-tight [text-wrap:balance]">
-                  Watch lectures together in sub-80ms sync
-                </h1>
-                <p className="text-sm sm:text-base leading-relaxed" style={{ color: 'var(--mute)' }}>
-                  Join a room with classmates to synchronize playback over raw WebSockets with NTP
-                  clock calibration, share timestamped notes, flag confusing moments anonymously,
-                  and generate a Gemini AI revision summary at the end.
-                </p>
-              </div>
-
-              {sync.lastError && (
-                <div
-                  role="alert"
-                  className="rounded-2xl px-4 py-3 text-sm font-medium border border-rose-500/40 bg-rose-500/10 text-rose-500"
-                >
-                  {sync.lastError}
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-1.5">
-                  <label htmlFor="lobby-name" className="block text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--mute)' }}>
-                    Your Name
-                  </label>
-                  <input
-                    id="lobby-name"
-                    type="text"
-                    maxLength={32}
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="e.g. Aarav"
-                    className="glass-input glass-elevated w-full rounded-2xl px-4 py-2.5 text-sm min-h-[44px]"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label htmlFor="lobby-title" className="block text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--mute)' }}>
-                    Session Title
-                  </label>
-                  <input
-                    id="lobby-title"
-                    type="text"
-                    maxLength={120}
-                    value={customVideoTitle}
-                    onChange={(e) => setCustomVideoTitle(e.target.value)}
-                    className="glass-input glass-elevated w-full rounded-2xl px-4 py-2.5 text-sm min-h-[44px]"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <label htmlFor="lobby-video-url" className="block text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--mute)' }}>
-                  Direct MP4 / WebM Video URL (optional — leave blank for built-in Binary Trees lecture)
-                </label>
-                <input
-                  id="lobby-video-url"
-                  type="url"
-                  value={customVideoUrl}
-                  onChange={(e) => setCustomVideoUrl(e.target.value)}
-                  placeholder="https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4"
-                  className="glass-input glass-elevated w-full rounded-2xl px-4 py-2.5 text-sm font-mono min-h-[44px]"
-                />
-              </div>
-
-              <div className="flex flex-col sm:flex-row gap-3 pt-1">
-                <button
-                  type="button"
-                  disabled={sync.phase === 'connecting' || !displayName.trim()}
-                  onClick={handleCreateRoom}
-                  className="glass-btn flex-1 rounded-2xl px-5 min-h-[48px] text-sm font-semibold text-white cursor-pointer disabled:opacity-50"
-                  style={{ background: 'linear-gradient(135deg, var(--acc), #8d6bff)' }}
-                >
-                  {sync.phase === 'connecting' ? 'Connecting...' : 'Create Study Room'}
-                </button>
-
-                <form onSubmit={handleJoinRoom} className="flex gap-2 flex-1">
-                  <input
-                    type="text"
-                    maxLength={6}
-                    value={joinCode}
-                    onChange={(e) =>
-                      setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))
-                    }
-                    placeholder="6-CHAR CODE"
-                    aria-label="6-character room code"
-                    className="glass-input glass-elevated flex-1 min-w-0 rounded-2xl px-4 text-sm font-mono tracking-widest uppercase min-h-[48px]"
-                  />
-                  <button
-                    type="submit"
-                    disabled={
-                      sync.phase === 'connecting' ||
-                      joinCode.trim().length !== 6 ||
-                      !displayName.trim()
-                    }
-                    className="glass-btn glass-elevated rounded-2xl px-5 min-h-[48px] text-sm font-semibold cursor-pointer disabled:opacity-45"
-                  >
-                    Join
-                  </button>
-                </form>
-              </div>
-            </section>
-
-            <aside className="lg:col-span-5 glass-surface p-6 space-y-4">
-              <h2 className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--mute)' }}>
-                What’s wired to the backend
-              </h2>
-              <ul className="space-y-3 text-sm">
-                <li className="glass-elevated rounded-2xl p-3.5">
-                  <strong className="block text-sm">8-Round NTP + Drift Hysteresis</strong>
-                  <span className="text-xs" style={{ color: 'var(--mute)' }}>
-                    Real WebSocket <code className="font-mono">/ws</code> with{' '}
-                    <code className="font-mono">TCP_NODELAY</code>, scheduled{' '}
-                    <code className="font-mono">executeAt</code>, and smooth rate correction.
-                  </span>
-                </li>
-                <li className="glass-elevated rounded-2xl p-3.5">
-                  <strong className="block text-sm">Shared Notes &amp; Anonymous Doubts</strong>
-                  <span className="text-xs" style={{ color: 'var(--mute)' }}>
-                    Timestamp markers appear live on the video track with &ldquo;Me too&rdquo;
-                    doubt upvotes and Markdown export.
-                  </span>
-                </li>
-                <li className="glass-elevated rounded-2xl p-3.5">
-                  <strong className="block text-sm">Server-Side Gemini AI Summary</strong>
-                  <span className="text-xs" style={{ color: 'var(--mute)' }}>
-                    Click <strong>End</strong> inside any room to synthesize notes, doubt hotspots,
-                    and a revision checklist.
-                  </span>
-                </li>
-              </ul>
-            </aside>
-          </main>
-        </div>
-      ) : (
-        <div className="max-w-[1200px] mx-auto p-3 sm:p-5 grid grid-cols-1 lg:grid-cols-[1fr_400px] gap-5 min-h-screen items-start">
-          {/* Left Stage */}
-          <main className="flex flex-col gap-4 min-w-0">
-            <header className="glass-surface px-4 py-3 flex items-center justify-between gap-2.5 flex-wrap">
-              <div className="flex items-center gap-2.5 font-bold tracking-tight">
-                <span
-                  className="w-[34px] h-[34px] rounded-[11px] flex items-center justify-center text-white shrink-0"
-                  style={{ background: 'linear-gradient(135deg, var(--acc), var(--acc2))' }}
-                  aria-hidden="true"
-                >
-                  <RefreshCw className="w-4 h-4" />
-                </span>
-                <span>StudySync</span>
-                <span
-                  className="text-xs font-medium ml-1 inline-flex items-center gap-1.5"
-                  style={{ color: 'var(--mute)' }}
-                >
-                  <span
-                    className="w-2 h-2 rounded-full"
-                    style={{
-                      background:
-                        sync.metrics.health === 'green'
-                          ? 'var(--ok)'
-                          : sync.metrics.health === 'yellow'
-                            ? 'var(--warn)'
-                            : '#e11d48',
-                    }}
-                    aria-hidden="true"
-                  />
-                  {sync.metrics.healthLabel}
-                </span>
-              </div>
-
-              <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  type="button"
-                  onClick={handleCopyInvite}
-                  aria-label="Copy invite code"
-                  className="glass-btn glass-elevated rounded-full px-3.5 min-h-[44px] inline-flex items-center gap-2 text-sm cursor-pointer"
-                >
-                  {copiedInvite ? (
-                    <Check className="w-3.5 h-3.5" style={{ color: 'var(--ok)' }} />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5" />
-                  )}
-                  <span>
-                    Room <b>{snapshot.roomCode}</b>
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowVideoPicker((v) => !v)}
-                  className="glass-btn glass-elevated rounded-full px-3.5 min-h-[44px] inline-flex items-center gap-1.5 text-sm cursor-pointer"
-                >
-                  <Link2 className="w-3.5 h-3.5" />
-                  <span>Video</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={toggleTheme}
-                  aria-label="Toggle light or dark theme"
-                  className="glass-btn glass-elevated rounded-full px-3.5 min-h-[44px] inline-flex items-center gap-1.5 text-sm cursor-pointer"
-                >
-                  {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-                  <span>Theme</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={sync.leaveRoom}
-                  aria-label="Leave room"
-                  className="glass-btn glass-elevated rounded-full px-3.5 min-h-[44px] inline-flex items-center gap-1.5 text-sm cursor-pointer text-rose-500"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>Leave</span>
-                </button>
-              </div>
-            </header>
-
-            {showVideoPicker && (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const cleanUrl = customVideoUrl.trim();
-                  if (cleanUrl && !isSafeHttpUrl(cleanUrl)) {
-                    sync.showToast('Only http:// or https:// video URLs are allowed');
-                    return;
-                  }
-                  sync.updateVideo(
-                    cleanUrl,
-                    customVideoTitle.trim() || 'Shared Lecture Video',
-                    durationSec
-                  );
-                  setShowVideoPicker(false);
-                  sync.showToast('Updated room video');
-                }}
-                className="glass-surface p-4 flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center"
-              >
-                <input
-                  type="text"
-                  value={customVideoTitle}
-                  onChange={(e) => setCustomVideoTitle(e.target.value)}
-                  placeholder="Lecture title"
-                  className="glass-input glass-elevated rounded-xl px-3 py-2 text-xs min-h-[40px] sm:w-48"
-                />
-                <input
-                  type="url"
-                  value={customVideoUrl}
-                  onChange={(e) => setCustomVideoUrl(e.target.value)}
-                  placeholder="Optional MP4/WebM URL (blank = interactive lecture)"
-                  className="glass-input glass-elevated flex-1 rounded-xl px-3 py-2 text-xs font-mono min-h-[40px]"
-                />
-                <button
-                  type="submit"
-                  className="glass-btn rounded-xl px-4 min-h-[40px] text-xs font-semibold text-white cursor-pointer"
-                  style={{ background: 'linear-gradient(135deg, var(--acc), #8d6bff)' }}
-                >
-                  Apply
-                </button>
-              </form>
-            )}
-
-            {/* Shared Lecture Video Stage */}
-            <section
-              aria-label="Shared lecture video"
-              className="relative aspect-video rounded-[24px] overflow-hidden grid place-items-center text-white"
-              style={{
-                border: '1px solid var(--line)',
-                boxShadow: 'var(--sh)',
-                background: 'linear-gradient(135deg,#2b1b6b,#0e3a5a 60%,#6b1f4a)',
-              }}
+            <button
+              type="button"
+              onClick={sync.dismissRoomFullNotice}
+              aria-label="Dismiss room full notice"
+              className="p-1 rounded-[8px] text-rose-200 hover:bg-rose-500/20 cursor-pointer"
             >
-              {hasExternalVideo ? (
-                <video
-                  ref={videoRef}
-                  src={activeRoomVideoUrl}
-                  playsInline
-                  className="absolute inset-0 h-full w-full object-cover bg-black"
-                  onLoadedMetadata={(e) => {
-                    const dur = e.currentTarget.duration;
-                    if (Number.isFinite(dur) && dur > 0) setVideoDurationSec(dur);
-                  }}
-                  onPlay={() => {
-                    if (sync.echoGuard.isApplyingRemote() || !canControl) return;
-                    sync.sendWs({
-                      type: 'play',
-                      position: videoRef.current?.currentTime ?? 0,
-                      actionId: createActionId(),
-                      version: snapshot.state.version,
-                    });
-                  }}
-                  onPause={() => {
-                    if (sync.echoGuard.isApplyingRemote() || !canControl) return;
-                    sync.sendWs({
-                      type: 'pause',
-                      position: videoRef.current?.currentTime ?? 0,
-                      actionId: createActionId(),
-                      version: snapshot.state.version,
-                    });
-                  }}
-                  onWaiting={() => {
-                    sync.sendWs({
-                      type: 'buffering',
-                      buffering: true,
-                      position: videoRef.current?.currentTime ?? 0,
-                    });
-                  }}
-                  onPlaying={() => {
-                    sync.sendWs({
-                      type: 'buffering',
-                      buffering: false,
-                      position: videoRef.current?.currentTime ?? 0,
-                    });
-                  }}
-                />
-              ) : (
-                <LectureCanvasPlayer
-                  currentTimeSec={sync.currentTimeSec}
-                  durationSec={durationSec}
-                  paused={snapshot.state.paused}
-                  title={snapshot.state.videoTitle}
-                  canvasRef={lectureCanvasRef}
-                />
-              )}
-
-              <div className="absolute top-3.5 left-4 z-10 text-sm opacity-90 font-medium drop-shadow">
-                {snapshot.state.videoTitle}
-              </div>
-
-              <button
-                type="button"
-                disabled={!canControl || sessionEnded}
-                onClick={sync.togglePlayPause}
-                aria-label="Play or pause for everyone"
-                className="glass-btn z-10 w-[76px] h-[76px] rounded-full flex items-center justify-center text-white cursor-pointer disabled:opacity-50"
-                style={{
-                  background: 'rgba(255,255,255,0.22)',
-                  backdropFilter: 'blur(12px)',
-                  border: '1px solid rgba(255,255,255,0.5)',
-                }}
-              >
-                {snapshot.state.paused ? (
-                  <Play className="w-7 h-7 fill-current ml-0.5" />
-                ) : (
-                  <Pause className="w-7 h-7 fill-current" />
-                )}
-              </button>
-
-              {/* Bottom glass track bar with note & doubt markers */}
-              <div
-                className="absolute left-3.5 right-3.5 bottom-3.5 z-10 px-3.5 py-2 rounded-2xl flex items-center gap-3 text-[13px] tabular-nums"
-                style={{
-                  background: 'rgba(0,0,0,0.42)',
-                  backdropFilter: 'blur(14px)',
-                }}
-              >
-                <span>{formatTimestamp(sync.currentTimeSec)}</span>
-                <div
-                  role="slider"
-                  tabIndex={0}
-                  aria-label="Seek lecture timeline"
-                  aria-valuemin={0}
-                  aria-valuemax={Math.round(durationSec)}
-                  aria-valuenow={Math.round(sync.currentTimeSec)}
-                  onClick={(e) => {
-                    if (!canControl) {
-                      sync.showToast('Only the host can seek right now');
-                      return;
-                    }
-                    const rect = e.currentTarget.getBoundingClientRect();
-                    const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-                    const target = Math.floor(ratio * durationSec);
-                    sync.seekRoom(target);
-                    sync.showToast(`Jumped to ${formatTimestamp(target)} for all`);
-                  }}
-                  onKeyDown={(e) => {
-                    if (!canControl) return;
-                    if (e.key === 'ArrowRight') sync.seekRoom(sync.currentTimeSec + 5);
-                    if (e.key === 'ArrowLeft') sync.seekRoom(sync.currentTimeSec - 5);
-                  }}
-                  className="flex-1 h-2 rounded-full relative cursor-pointer"
-                  style={{ background: 'rgba(255,255,255,0.25)' }}
-                >
-                  <div
-                    className="absolute inset-y-0 left-0 rounded-full"
-                    style={{
-                      width: `${Math.min(100, (sync.currentTimeSec / durationSec) * 100)}%`,
-                      background: 'linear-gradient(90deg, var(--acc), var(--acc2))',
-                    }}
-                  />
-                  {sortedNotes.map((n) => (
-                    <span
-                      key={n.id}
-                      title={`Note at ${formatTimestamp(n.timestampSec)}`}
-                      className="absolute -top-1 w-1 h-4 rounded-sm bg-white pointer-events-none"
-                      style={{ left: `${Math.min(99, (n.timestampSec / durationSec) * 100)}%` }}
-                    />
-                  ))}
-                  {sortedFlags.map((f) => (
-                    <span
-                      key={f.id}
-                      title={`Doubt at ${formatTimestamp(f.timestampSec)}`}
-                      className="absolute -top-1 w-1 h-4 rounded-sm pointer-events-none"
-                      style={{
-                        left: `${Math.min(99, (f.timestampSec / durationSec) * 100)}%`,
-                        background: '#ffd166',
-                      }}
-                    />
-                  ))}
-                </div>
-                <span>{formatTimestamp(durationSec)}</span>
-                <button
-                  type="button"
-                  onClick={handleCaptureFrame}
-                  title="Capture current frame for note"
-                  aria-label="Capture current frame as thumbnail for note"
-                  className="inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-semibold text-white/95 hover:bg-white/20 transition-colors cursor-pointer min-h-[32px] shrink-0"
-                  style={{ background: 'rgba(255,255,255,0.14)', border: '1px solid rgba(255,255,255,0.25)' }}
-                >
-                  <Camera className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span className="hidden sm:inline">Snap frame</span>
-                </button>
-              </div>
-            </section>
-
-            {/* Sync quality & Room Members cards */}
-            <div className="flex flex-wrap gap-3">
-              <div className="glass-surface p-4 flex-1 min-w-[230px] space-y-2">
-                <h3
-                  className="text-xs font-semibold uppercase tracking-wider"
-                  style={{ color: 'var(--mute)' }}
-                >
-                  Sync quality
-                </h3>
-                <div className="text-[32px] font-bold leading-tight tabular-nums">
-                  ±{Math.abs(sync.metrics.driftMs)} ms
-                </div>
-                <p className="text-sm" style={{ color: 'var(--mute)' }}>
-                  {sessionEnded
-                    ? 'Session ended.'
-                    : snapshot.state.paused
-                      ? 'Paused for everyone.'
-                      : Math.abs(sync.metrics.driftMs) > 120
-                        ? 'Someone’s drifting. Tap resync.'
-                        : 'Everyone’s in step. Nice.'}
-                </p>
-                <div className="text-xs font-mono tabular-nums" style={{ color: 'var(--mute)' }}>
-                  RTT {sync.metrics.rttMs !== null ? `${Math.round(sync.metrics.rttMs)}ms` : '—'} ·
-                  Offset {sync.metrics.offsetMs >= 0 ? `+${sync.metrics.offsetMs}` : sync.metrics.offsetMs}ms
-                </div>
-                <button
-                  type="button"
-                  disabled={!canControl}
-                  onClick={sync.resyncRoom}
-                  className="glass-btn glass-elevated w-full rounded-[14px] px-3.5 min-h-[44px] text-sm font-semibold cursor-pointer disabled:opacity-50"
-                >
-                  Resync everyone
-                </button>
-              </div>
-
-              <div className="glass-surface p-4 flex-1 min-w-[250px] space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <h3
-                    className="text-xs font-semibold uppercase tracking-wider"
-                    style={{ color: 'var(--mute)' }}
-                  >
-                    In this room ({snapshot.members.length})
-                  </h3>
-                  {isHost && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        sync.updateSettings({
-                          controlMode:
-                            snapshot.settings.controlMode === 'everyone' ? 'host-only' : 'everyone',
-                        })
-                      }
-                      className="text-xs font-medium underline cursor-pointer min-h-0"
-                      style={{ color: 'var(--acc)' }}
-                    >
-                      {snapshot.settings.controlMode === 'everyone'
-                        ? 'Control: Everyone'
-                        : 'Control: Host only'}
-                    </button>
-                  )}
-                </div>
-
-                <div className="flex flex-col gap-1.5 max-h-40 overflow-y-auto">
-                  {snapshot.members.map((member, idx) => {
-                    const isSelf = member.id === snapshot.selfId;
-                    const bg = AVATAR_COLORS[idx % AVATAR_COLORS.length];
-                    return (
-                      <div
-                        key={member.id}
-                        className="flex items-center gap-2.5 px-2 py-1.5 rounded-[14px] hover:bg-white/10 transition-colors"
-                      >
-                        <span
-                          className="w-9 h-9 rounded-full grid place-items-center font-bold text-sm text-white shrink-0"
-                          style={{ background: bg }}
-                        >
-                          {member.name.slice(0, 1).toUpperCase()}
-                        </span>
-                        <span className="text-sm font-medium truncate">
-                          {member.name}
-                          {isSelf ? ' (You)' : ''}
-                        </span>
-                        <small
-                          className="ml-auto text-[13px] tabular-nums shrink-0"
-                          style={{ color: 'var(--mute)' }}
-                        >
-                          {member.buffering
-                            ? 'buffering'
-                            : member.isHost
-                              ? 'host'
-                              : member.rttMs > 0
-                                ? `±${member.rttMs} ms`
-                                : 'ready'}
-                        </small>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-          </main>
-
-          {/* Right Glass Study Panel */}
-          <aside
-            aria-label="Study panel"
-            className="glass-surface flex flex-col overflow-hidden lg:sticky lg:top-5 lg:max-h-[calc(100vh-40px)] min-h-[540px]"
-          >
-            {/* Tabs */}
-            <div
-              role="tablist"
-              className="flex gap-1 p-2"
-              style={{
-                background: 'var(--glass)',
-                borderBottom: '1px solid var(--line)',
-              }}
-            >
-              {(
-                [
-                  { id: 'notes', label: 'Notes', count: sortedNotes.length },
-                  { id: 'doubts', label: 'Doubts', count: sortedFlags.length },
-                  { id: 'chat', label: 'Chat', count: snapshot.chat.length },
-                  { id: 'summary', label: 'Summary' },
-                ] as const
-              ).map((tab) => {
-                const selected = activeTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={selected}
-                    onClick={() => setActiveTab(tab.id)}
-                    className={`glass-btn flex-1 rounded-[14px] text-[13px] font-semibold min-h-[44px] cursor-pointer px-1 ${
-                      selected ? 'glass-elevated' : ''
-                    }`}
-                    style={{ color: selected ? 'var(--ink)' : 'var(--mute)' }}
-                  >
-                    {tab.label}
-                    {'count' in tab && typeof tab.count === 'number' && (
-                      <span
-                        className="ml-1 rounded-full text-[11px] px-1.5 py-0.5 text-white tabular-nums"
-                        style={{ background: 'var(--acc)' }}
-                      >
-                        {tab.count}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Active Tab Content */}
-            <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3">
-              {activeTab === 'notes' && (
-                <>
-                  {sortedNotes.length > 0 && (
-                    <div className="flex justify-end">
-                      <button
-                        type="button"
-                        onClick={handleExportMarkdown}
-                        className="glass-btn glass-elevated rounded-full px-3 min-h-[34px] inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        Export .md
-                      </button>
-                    </div>
-                  )}
-                  {sortedNotes.length === 0 ? (
-                    <div className="text-center py-8 px-3 text-sm" style={{ color: 'var(--mute)' }}>
-                      No notes yet.
-                      <br />
-                      Pause on something interesting and jot it down.
-                    </div>
-                  ) : (
-                    sortedNotes.map((note) => (
-                      <div key={note.id} className="glass-elevated rounded-2xl p-3.5 space-y-2">
-                        <div className="flex items-start gap-2.5">
-                          {isSafeThumbnailDataUrl(note.thumbnailDataUrl) && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (canControl) {
-                                  sync.seekRoom(note.timestampSec);
-                                  sync.showToast(`Everyone jumped to ${formatTimestamp(note.timestampSec)}`);
-                                }
-                              }}
-                              title={`Jump to ${formatTimestamp(note.timestampSec)}`}
-                              className="shrink-0 rounded-xl overflow-hidden border border-white/20 cursor-pointer min-h-0"
-                            >
-                              <img
-                                src={note.thumbnailDataUrl}
-                                alt={`Captured frame at ${formatTimestamp(note.timestampSec)}`}
-                                className="w-20 h-[45px] object-cover block"
-                              />
-                            </button>
-                          )}
-                          <div className="text-sm leading-relaxed min-w-0 flex-1">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (canControl) {
-                                  sync.seekRoom(note.timestampSec);
-                                  sync.showToast(`Everyone jumped to ${formatTimestamp(note.timestampSec)}`);
-                                }
-                              }}
-                              className="font-bold text-xs rounded-lg px-2 py-0.5 mr-1.5 min-h-0 cursor-pointer tabular-nums"
-                              style={{
-                                color: 'var(--acc)',
-                                background: 'rgba(109, 74, 255, 0.14)',
-                              }}
-                            >
-                              {formatTimestamp(note.timestampSec)}
-                            </button>
-                            <span className="break-words">{note.text}</span>
-                          </div>
-                        </div>
-                        <div className="text-xs" style={{ color: 'var(--mute)' }}>
-                          {note.authorName}
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </>
-              )}
-
-              {activeTab === 'doubts' && (
-                <>
-                  {sortedFlags.length === 0 ? (
-                    <div className="text-center py-8 px-3 text-sm" style={{ color: 'var(--mute)' }}>
-                      No doubts flagged.
-                      <br />
-                      Confused? Flag it, no one has to know who.
-                    </div>
-                  ) : (
-                    sortedFlags.map((flag) => {
-                      const meToo = flag.upvoterIds.includes(snapshot.selfId);
-                      return (
-                        <div
-                          key={flag.id}
-                          className="glass-elevated rounded-2xl p-3.5 space-y-2"
-                          style={{ borderLeft: '4px solid var(--warn)' }}
-                        >
-                          <div className="text-sm leading-relaxed">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (canControl) {
-                                  sync.seekRoom(flag.timestampSec);
-                                  sync.showToast(`Everyone jumped to ${formatTimestamp(flag.timestampSec)}`);
-                                }
-                              }}
-                              className="font-bold text-xs rounded-lg px-2 py-0.5 mr-1.5 min-h-0 cursor-pointer tabular-nums"
-                              style={{
-                                color: 'var(--acc)',
-                                background: 'rgba(109, 74, 255, 0.14)',
-                              }}
-                            >
-                              {formatTimestamp(flag.timestampSec)}
-                            </button>
-                            <span>{flag.topic || 'Lost me here, can we revisit?'}</span>
-                          </div>
-                          <div
-                            className="flex items-center gap-2.5 text-xs"
-                            style={{ color: 'var(--mute)' }}
-                          >
-                            <span>{flag.authorName}</span>
-                            <button
-                              type="button"
-                              aria-pressed={meToo}
-                              onClick={() => sync.upvoteFlag(flag.id)}
-                              className="glass-btn rounded-full px-2.5 min-h-[32px] text-xs font-medium cursor-pointer tabular-nums"
-                              style={{
-                                background: meToo ? 'var(--acc)' : 'var(--glass)',
-                                color: meToo ? '#fff' : 'var(--ink)',
-                                border: '1px solid var(--line)',
-                              }}
-                            >
-                              Me too · {Math.max(1, flag.upvoterIds.length)}
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </>
-              )}
-
-              {activeTab === 'chat' && (
-                <>
-                  {snapshot.chat.length === 0 ? (
-                    <div className="text-center py-8 px-3 text-sm" style={{ color: 'var(--mute)' }}>
-                      No messages yet. Say hello to your study group.
-                    </div>
-                  ) : (
-                    snapshot.chat.map((msg) => (
-                      <div key={msg.id} className="glass-elevated rounded-2xl p-3 space-y-1.5">
-                        <div className="flex items-center justify-between text-xs" style={{ color: 'var(--mute)' }}>
-                          <strong style={{ color: 'var(--ink)' }}>{msg.authorName}</strong>
-                          <span className="tabular-nums">
-                            {new Date(msg.createdAt).toLocaleTimeString([], {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}
-                          </span>
-                        </div>
-                        <p className="text-sm leading-relaxed">{msg.text}</p>
-                        <div className="flex flex-wrap gap-1">
-                          {REACTIONS.map((emoji) => {
-                            const list = msg.reactions[emoji] ?? [];
-                            const active = list.includes(snapshot.selfId);
-                            const burstSeq = reactionBursts[`${msg.id}:${emoji}`];
-                            return (
-                              <button
-                                key={emoji}
-                                type="button"
-                                onClick={() => {
-                                  if (!active) {
-                                    triggerReactionBurst(msg.id, emoji, true);
-                                  }
-                                  sync.toggleReaction(msg.id, emoji);
-                                }}
-                                className="relative overflow-visible rounded-full px-2 min-h-[28px] text-xs cursor-pointer inline-flex items-center gap-1"
-                                style={{
-                                  background: active ? 'var(--acc)' : 'var(--glass)',
-                                  color: active ? '#fff' : 'var(--ink)',
-                                  border: '1px solid var(--line)',
-                                }}
-                              >
-                                {burstSeq !== undefined && (
-                                  <span
-                                    key={burstSeq}
-                                    aria-hidden="true"
-                                    className="pointer-events-none select-none absolute -top-2 left-1/2 text-base leading-none animate-reaction-float z-10"
-                                  >
-                                    {emoji}
-                                  </span>
-                                )}
-                                <span
-                                  key={burstSeq !== undefined ? `pop-${burstSeq}` : 'idle'}
-                                  className={
-                                    burstSeq !== undefined
-                                      ? 'inline-block animate-reaction-pop'
-                                      : 'inline-block'
-                                  }
-                                >
-                                  {emoji}
-                                </span>
-                                {list.length > 0 && <span className="tabular-nums">{list.length}</span>}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </>
-              )}
-
-              {activeTab === 'summary' && (
-                <div className="space-y-4">
-                  {sync.summaryLoading ? (
-                    <div className="text-center py-8 text-sm" style={{ color: 'var(--mute)' }}>
-                      <span
-                        className="inline-block w-4 h-4 rounded-full border-2 border-t-transparent animate-spin mr-2 align-middle"
-                        style={{ borderColor: 'var(--acc)', borderTopColor: 'transparent' }}
-                      />
-                      Writing your Gemini AI study summary...
-                    </div>
-                  ) : snapshot.summary ? (
-                    <div className="space-y-4 text-sm">
-                      <div className="flex items-center justify-between">
-                        <h4 className="font-bold">AI Study Summary</h4>
-                        <button
-                          type="button"
-                          onClick={handleExportMarkdown}
-                          className="glass-btn glass-elevated rounded-full px-3 min-h-[34px] inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          Export .md
-                        </button>
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <h5 className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--mute)' }}>
-                          Key Points
-                        </h5>
-                        <ul className="list-disc pl-5 space-y-1 text-sm" style={{ color: 'var(--ink)' }}>
-                          {snapshot.summary.keyPoints.map((pt, i) => (
-                            <li key={i}>{pt}</li>
-                          ))}
-                        </ul>
-                      </div>
-
-                      {snapshot.summary.struggleTopics.length > 0 && (
-                        <div className="space-y-2">
-                          <h5 className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--mute)' }}>
-                            Worth Revisiting
-                          </h5>
-                          {snapshot.summary.struggleTopics.map((item, i) => (
-                            <div key={i} className="glass-elevated rounded-2xl p-3 space-y-1">
-                              <div className="flex items-center justify-between text-xs">
-                                <button
-                                  type="button"
-                                  onClick={() => canControl && sync.seekRoom(item.timestampSec)}
-                                  className="font-bold rounded-lg px-2 py-0.5 min-h-0 cursor-pointer tabular-nums"
-                                  style={{
-                                    color: 'var(--acc)',
-                                    background: 'rgba(109, 74, 255, 0.14)',
-                                  }}
-                                >
-                                  {formatTimestamp(item.timestampSec)}
-                                </button>
-                                <span style={{ color: 'var(--mute)' }}>
-                                  {item.flagCount} people unsure
-                                </span>
-                              </div>
-                              <div className="font-semibold text-sm">{item.topic}</div>
-                              <p className="text-xs" style={{ color: 'var(--mute)' }}>
-                                {item.reason}
-                              </p>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      <div className="space-y-2">
-                        <h5 className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--mute)' }}>
-                          Revision Checklist
-                        </h5>
-                        {snapshot.summary.revisionChecklist.map((item, i) => {
-                          const checked = Boolean(checkedChecklist[i]);
-                          return (
-                            <button
-                              key={i}
-                              type="button"
-                              onClick={() =>
-                                setCheckedChecklist((prev) => ({ ...prev, [i]: !prev[i] }))
-                              }
-                              className="w-full flex items-start gap-2 text-left text-sm min-h-[28px] cursor-pointer"
-                            >
-                              {checked ? (
-                                <CheckSquare
-                                  className="w-4 h-4 shrink-0 mt-0.5"
-                                  style={{ color: 'var(--ok)' }}
-                                />
-                              ) : (
-                                <Square
-                                  className="w-4 h-4 shrink-0 mt-0.5"
-                                  style={{ color: 'var(--mute)' }}
-                                />
-                              )}
-                              <span className={checked ? 'line-through opacity-60' : ''}>{item}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="text-center py-6 px-3 space-y-3">
-                      <p className="text-sm" style={{ color: 'var(--mute)' }}>
-                        Your AI summary appears when the session ends or when you request one
-                        below.
-                      </p>
-                      {sync.lastError && (
-                        <p className="text-xs text-rose-500 font-medium">{sync.lastError}</p>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => sync.requestSummary(true)}
-                        className="glass-btn rounded-2xl px-4 min-h-[44px] text-sm font-semibold text-white cursor-pointer"
-                        style={{ background: 'linear-gradient(135deg, var(--acc), #8d6bff)' }}
-                      >
-                        Generate AI Summary
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* Compose Footer */}
-            <div
-              className="p-3 flex flex-col gap-2"
-              style={{
-                background: 'var(--glass)',
-                borderTop: '1px solid var(--line)',
-              }}
-            >
-              {activeTab === 'chat' && formatTypingStatus(sync.typingUsers) && (
-                <div
-                  aria-live="polite"
-                  className="flex items-center gap-1.5 text-xs px-1"
-                  style={{ color: 'var(--mute)' }}
-                >
-                  <span className="inline-flex items-center gap-0.5" aria-hidden="true">
-                    <span className="w-1 h-1 rounded-full bg-current animate-pulse" />
-                    <span
-                      className="w-1 h-1 rounded-full bg-current animate-pulse"
-                      style={{ animationDelay: '150ms' }}
-                    />
-                    <span
-                      className="w-1 h-1 rounded-full bg-current animate-pulse"
-                      style={{ animationDelay: '300ms' }}
-                    />
-                  </span>
-                  <span className="truncate">{formatTypingStatus(sync.typingUsers)}</span>
-                </div>
-              )}
-
-              <div className="flex items-center justify-between text-[13px]" style={{ color: 'var(--mute)' }}>
-                <label htmlFor="compose-input">
-                  {activeTab === 'chat' ? (
-                    <span>Message room</span>
-                  ) : (
-                    <span>
-                      Add at{' '}
-                      <b className="tabular-nums">
-                        {formatTimestamp(
-                          pendingThumbnail ? pendingThumbnail.timestampSec : sync.currentTimeSec
-                        )}
-                      </b>
-                    </span>
-                  )}
-                </label>
-
-                {activeTab !== 'chat' && (
-                  <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={anonymousDoubt}
-                      onChange={(e) => setAnonymousDoubt(e.target.checked)}
-                      className="accent-violet-600"
-                    />
-                    Anonymous doubt
-                  </label>
-                )}
-              </div>
-
-              {pendingThumbnail && activeTab !== 'chat' && (
-                <div className="glass-elevated rounded-2xl p-2 flex items-center gap-2.5">
-                  <img
-                    src={pendingThumbnail.dataUrl}
-                    alt={`Attached frame at ${formatTimestamp(pendingThumbnail.timestampSec)}`}
-                    className="w-16 h-9 rounded-lg object-cover shrink-0 border border-white/20"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="text-xs font-semibold">Frame attached</div>
-                    <div className="text-[11px] tabular-nums" style={{ color: 'var(--mute)' }}>
-                      Captured at {formatTimestamp(pendingThumbnail.timestampSec)}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setPendingThumbnail(null)}
-                    aria-label="Remove attached frame"
-                    className="rounded-full p-1.5 hover:bg-white/10 cursor-pointer min-h-0"
-                    style={{ color: 'var(--mute)' }}
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              )}
-
-              <textarea
-                ref={composeInputRef}
-                id="compose-input"
-                rows={2}
-                value={composeText}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setComposeText(val);
-                  if (activeTab !== 'chat') return;
-                  if (!val.trim()) {
-                    clearLocalTyping();
-                    return;
-                  }
-                  const now = Date.now();
-                  if (!isTypingRef.current || now - lastTypingSentAtRef.current >= 2000) {
-                    isTypingRef.current = true;
-                    lastTypingSentAtRef.current = now;
-                    sync.setTypingStatus(true);
-                  }
-                  if (typingStopTimerRef.current) clearTimeout(typingStopTimerRef.current);
-                  typingStopTimerRef.current = setTimeout(() => {
-                    typingStopTimerRef.current = null;
-                    if (isTypingRef.current) {
-                      isTypingRef.current = false;
-                      sync.setTypingStatus(false);
-                    }
-                  }, 2500);
-                }}
-                onBlur={() => {
-                  if (activeTab === 'chat') clearLocalTyping();
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                    e.preventDefault();
-                    handleSaveNote();
-                  }
-                }}
-                placeholder={
-                  activeTab === 'chat' ? 'Message your study group...' : 'What clicked for you?'
-                }
-                className="glass-input glass-elevated w-full resize-none rounded-[14px] px-3 py-2.5 text-sm min-h-[48px]"
-              />
-
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={handleSaveNote}
-                  className="glass-btn flex-1 rounded-[14px] px-3 min-h-[44px] text-sm font-semibold text-white cursor-pointer"
-                  style={{ background: 'linear-gradient(135deg, var(--acc), #8d6bff)' }}
-                >
-                  {activeTab === 'chat' ? 'Send' : 'Save note'}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleFlagDoubt}
-                  className="glass-btn flex-1 rounded-[14px] px-3 min-h-[44px] text-sm font-semibold cursor-pointer"
-                  style={{
-                    background: 'rgba(217, 119, 6, 0.16)',
-                    color: 'var(--warn)',
-                    border: '1px solid var(--line)',
-                  }}
-                >
-                  Flag doubt
-                </button>
-                <button
-                  type="button"
-                  onClick={handleEndAndSummarize}
-                  className="glass-btn rounded-[14px] px-3.5 min-h-[44px] text-sm font-semibold cursor-pointer"
-                  style={{
-                    color: '#e11d48',
-                    background: 'rgba(225, 29, 72, 0.12)',
-                    border: '1px solid var(--line)',
-                  }}
-                >
-                  End
-                </button>
-              </div>
-            </div>
-          </aside>
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
         </div>
       )}
 
-      {/* Glass Toast */}
-      <div
-        role="status"
-        aria-live="polite"
-        className={`glass-surface fixed left-1/2 bottom-6 z-20 px-4 py-2.5 rounded-2xl text-sm font-medium pointer-events-none transition-all duration-300 ${
-          sync.toastMessage
-            ? 'opacity-100 -translate-x-1/2 translate-y-0'
-            : 'opacity-0 -translate-x-1/2 translate-y-8'
-        }`}
-      >
-        {sync.toastMessage}
-      </div>
+      {/* Waiting Room Lobby Card */}
+      {sync.phase === 'waiting' && sync.waitingRoomState && (
+        <div
+          role="status"
+          className="px-4 sm:px-6 py-3 border-b flex flex-wrap items-center justify-between gap-3 text-[13px] bg-amber-500/10"
+          style={{ borderColor: 'rgba(245, 158, 11, 0.3)' }}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Clock className="w-4 h-4 text-amber-400 animate-pulse shrink-0" aria-hidden="true" />
+            <div className="min-w-0">
+              <span className="font-semibold text-amber-100">
+                Waiting to join {sync.waitingRoomState.roomName} (#{sync.waitingRoomState.roomCode})
+              </span>
+              <span className="ml-2 text-[12px] text-amber-200/80">
+                {sync.waitingRoomState.reason === 'room_full'
+                  ? `Room is currently full — queue position #${sync.waitingRoomState.position}`
+                  : `Host approval required — queue position #${sync.waitingRoomState.position}`}
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              hangout.stopHardware();
+              sync.leaveRoom();
+            }}
+            className="rounded-[10px] border border-amber-400/35 bg-[#141826] px-3 py-1.5 text-[12px] font-medium text-amber-100 hover:bg-amber-500/20 cursor-pointer shrink-0"
+          >
+            Leave Waiting Room
+          </button>
+        </div>
+      )}
+
+      {/* Disconnected / Error Banner */}
+      {((!snapshot && sync.phase === 'disconnected') || sync.lastError) && sync.phase !== 'waiting' ? (
+        <div
+          role="status"
+          className="px-4 sm:px-6 py-2.5 border-b flex flex-wrap items-center justify-between gap-3 text-[13px]"
+          style={{
+            backgroundColor: sync.lastError ? 'rgba(239, 68, 68, 0.12)' : 'rgba(59, 130, 246, 0.1)',
+            borderColor: 'var(--border-subtle)',
+          }}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {snapshot?.settings.locked ? (
+              <Lock className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
+            ) : (
+              <WifiOff className="w-4 h-4 text-[#F59E0B] shrink-0" aria-hidden="true" />
+            )}
+            <span className="truncate font-medium">
+              {sync.lastError || 'Disconnected from watch party room.'}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                sync.joinOrCreate({
+                  name: userName.trim() || 'Arjun',
+                  serverUrl: getDefaultWsUrl(),
+                  roomName: 'Midnight Watch Lounge',
+                  category: 'movie',
+                  avatarAccent,
+                  statusText,
+                  videoTitle: 'Movie Night · Big Buck Bunny',
+                  videoUrl: DEFAULT_BIG_BUCK_BUNNY_URL,
+                })
+              }
+              className="inline-flex items-center gap-1.5 rounded-[10px] px-3 py-1.5 text-[12px] font-semibold text-white bg-[#3B82F6] hover:bg-[#2563EB] cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              New Party
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveModal('join')}
+              className="inline-flex items-center gap-1.5 rounded-[10px] border border-[#232A3D] bg-[#141826] px-3 py-1.5 text-[12px] font-medium cursor-pointer"
+            >
+              <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
+              Join Code
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Main Single-Page Entertainment Workspace */}
+      <main className="flex-1 w-full max-w-[1640px] mx-auto p-3 sm:p-4 lg:p-5 flex flex-col lg:flex-row gap-4 items-stretch">
+        {/* Center Column: Video Player + Source Bar + Queue */}
+        <div className="flex-1 min-w-0 flex flex-col gap-4">
+          <VideoPlayerStage
+            snapshot={snapshot}
+            phase={sync.phase}
+            metrics={sync.metrics}
+            currentTimeSec={sync.currentTimeSec}
+            bufferedSec={sync.bufferedSec}
+            bufferedRanges={sync.bufferedRanges}
+            durationSec={durationSec}
+            durationValid={sync.durationValid}
+            mediaEnded={sync.mediaEnded}
+            mediaError={sync.mediaError}
+            canControl={canControl}
+            localFileUrl={localFileUrl}
+            theaterMode={theaterMode}
+            defaultVolume={settings.defaultVolume}
+            reactionSfxEnabled={settings.soundAlerts}
+            loopPlayback={loopPlayback}
+            floatingReactions={sync.floatingReactions}
+            activeCelebration={sync.activeCelebration}
+            playerToast={settings.showActionToasts ? sync.toastMessage : null}
+            videoRef={videoRef}
+            youtubeBridgeRef={youtubeBridgeRef}
+            serverNow={sync.serverNow}
+            onTogglePlayPause={sync.togglePlayPause}
+            onSeek={sync.seekRoom}
+            onDragSeekStart={sync.beginTimelineDrag}
+            onDragSeekMove={sync.updateTimelineDrag}
+            onDragSeekEnd={sync.endTimelineDrag}
+            onMediaLoadedMetadata={sync.handleMediaLoadedMetadata}
+            onMediaDurationChange={sync.handleMediaDurationChange}
+            onMediaTimeUpdate={sync.handleMediaTimeUpdate}
+            onMediaProgress={sync.handleMediaProgress}
+            onMediaPlay={sync.handleMediaPlay}
+            onMediaPause={sync.handleMediaPause}
+            onMediaSeeking={sync.handleMediaSeeking}
+            onMediaSeeked={sync.handleMediaSeeked}
+            onMediaEnded={sync.handleMediaEnded}
+            onMediaError={sync.handleMediaError}
+            onChangeRate={(rate) => {
+              sync.setPlaybackRateRoom(rate);
+              sync.showToast(`Speed set to ${rate}x`);
+            }}
+            onToggleLoop={() => setLoopPlayback((v) => !v)}
+            onToggleTheater={() => setTheaterMode((v) => !v)}
+            onToggleReactionSfx={() => updateLocalSettings({ soundAlerts: !settings.soundAlerts })}
+            onSendFloatingReaction={(emoji: ReactionEmoji) => sync.sendPlayerReaction(emoji)}
+            onLoadFeatured={handleLoadCuratedItem}
+            onVideoDurationLoaded={(dur) => setVideoDurationSec(dur)}
+            onSendWsPlay={(pos) => {
+              if (!snapshot) return;
+              sync.sendWs({
+                type: 'play',
+                position: pos,
+                actionId: createActionId(),
+                version: snapshot.state.version,
+              });
+            }}
+            onSendWsPause={(pos) => {
+              if (!snapshot) return;
+              sync.sendWs({
+                type: 'pause',
+                position: pos,
+                actionId: createActionId(),
+                version: snapshot.state.version,
+              });
+            }}
+            onSendWsBuffering={(buffering, pos) => {
+              sync.sendWs({ type: 'buffering', buffering, position: pos });
+            }}
+            onRateChangeExternal={(rate) => sync.setPlaybackRateRoom(rate)}
+            isApplyingRemote={() => sync.isApplyingRemoteAction()}
+            onToast={sync.showToast}
+            onEnded={handleVideoEnded}
+          />
+
+          {/* Video Title & Sync Controls Summary Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+            <div className="min-w-0">
+              <h2 className="text-[18px] sm:text-[20px] font-semibold tracking-tight truncate">
+                {localFileUrl
+                  ? 'Local File Watch Party'
+                  : snapshot?.state.videoTitle || 'Movie Night · Big Buck Bunny'}
+              </h2>
+              <div
+                className="text-[12px] flex flex-wrap items-center gap-2 tabular-nums"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <span>
+                  {snapshot?.settings.controlMode === 'host-only'
+                    ? 'Host-only playback'
+                    : 'Shared room controls'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>Drift ±{Math.abs(sync.metrics.driftMs)} ms</span>
+                {snapshot && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{snapshot.members.length} watching</span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {canControl && snapshot && (
+              <button
+                type="button"
+                onClick={sync.resyncRoom}
+                className="inline-flex items-center gap-1.5 rounded-[10px] border border-[#232A3D] bg-[#141826] hover:border-[#3B82F6]/60 px-3 min-h-[36px] text-[12px] font-medium cursor-pointer shrink-0"
+              >
+                <RefreshCw className="w-3.5 h-3.5 text-[#3B82F6]" aria-hidden="true" />
+                Resync room
+              </button>
+            )}
+          </div>
+
+          {/* Video Source Bar */}
+          <VideoSourceBar
+            inputRef={sourceInputRef}
+            canControl={canControl || Boolean(!snapshot)}
+            onPlayNow={(source) => {
+              if (source.sourceKind === 'local' && source.localObjectUrl) {
+                if (localFileUrl) URL.revokeObjectURL(localFileUrl);
+                setLocalFileUrl(source.localObjectUrl);
+                return;
+              }
+              if (localFileUrl) {
+                URL.revokeObjectURL(localFileUrl);
+                setLocalFileUrl(null);
+              }
+              if (snapshot) {
+                sync.addQueueItem(
+                  {
+                    title: source.title,
+                    videoUrl: source.videoUrl,
+                    videoId: source.videoId,
+                    durationSec: source.durationSec,
+                    thumbnailUrl: source.thumbnailUrl,
+                    sourceKind: source.sourceKind,
+                  },
+                  true
+                );
+              }
+            }}
+            onAddToQueue={(source, opts) => {
+              if (!snapshot) return;
+              sync.addQueueItem(source, false, Boolean(opts?.playNext));
+            }}
+            onToast={sync.showToast}
+          />
+
+          {/* Shared Queue / Recent / Saved Playlists Bottom Shelf */}
+          <QueueShelf
+            queue={queue}
+            activeIndex={activeQueueIndex}
+            shuffle={Boolean(snapshot?.settings.shuffle)}
+            repeatMode={snapshot?.settings.repeatMode ?? 'off'}
+            canControl={canControl}
+            recentlyPlayed={recentlyPlayed}
+            savedPlaylists={savedPlaylists}
+            onPlayIndex={sync.playQueueIndex}
+            onRemoveItem={sync.removeQueueItem}
+            onReorder={sync.reorderQueue}
+            onToggleShuffle={() =>
+              sync.updateQueueSettings({ shuffle: !snapshot?.settings.shuffle })
+            }
+            onCycleRepeat={handleCycleRepeat}
+            onSavePlaylist={(name) => {
+              if (queue.length === 0) return;
+              const pl: SavedPlaylist = {
+                id: `pl-${Date.now()}`,
+                name,
+                createdAt: Date.now(),
+                items: queue.map((q) => ({
+                  title: q.title,
+                  videoUrl: q.videoUrl,
+                  videoId: q.videoId,
+                  durationSec: q.durationSec,
+                  thumbnailUrl: q.thumbnailUrl,
+                  sourceKind: q.sourceKind,
+                })),
+              };
+              setSavedPlaylists((prev) => {
+                const next = [pl, ...prev].slice(0, 12);
+                writeStoredJson('wt_saved_playlists', next);
+                return next;
+              });
+              sync.showToast(`Saved playlist "${name}"`);
+            }}
+            onLoadPlaylist={(pl) => {
+              if (!snapshot || pl.items.length === 0) return;
+              pl.items.forEach((item, idx) => {
+                sync.addQueueItem(item, idx === 0);
+              });
+              sync.showToast(`Loaded "${pl.name}" into queue`);
+            }}
+            onReplayHistoryItem={(item) => {
+              if (!snapshot) return;
+              sync.addQueueItem(
+                {
+                  title: item.title,
+                  videoUrl: item.videoUrl,
+                  videoId: item.videoId,
+                  durationSec: item.durationSec,
+                  thumbnailUrl: item.thumbnailUrl,
+                  sourceKind: item.sourceKind,
+                },
+                true
+              );
+            }}
+            onFocusAddVideo={() => {
+              sourceInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              sourceInputRef.current?.focus();
+            }}
+          />
+        </div>
+
+        {/* Right Sidebar (Chat | People + WebRTC | Games & Polls | Party Mode) */}
+        {!theaterMode && (
+          <RightSidebar
+            collapsed={sidebarCollapsed}
+            onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+            activeTab={sidebarTab}
+            onTabChange={setSidebarTab}
+            members={snapshot?.members ?? []}
+            maxCapacity={snapshot?.settings.maxCapacity ?? 100}
+            waitingMembers={snapshot?.waitingMembers ?? []}
+            selfId={snapshot?.selfId ?? ''}
+            isHost={isHost}
+            canControl={canControl}
+            messages={snapshot?.chat ?? []}
+            hasMoreChat={Boolean(snapshot?.hasMoreChat)}
+            loadingOlderChat={sync.loadingOlderChat}
+            typingUsers={settings.hideActivityStatus ? [] : sync.typingUsers}
+            unreadChatCount={unreadChatCount}
+            party={party}
+            voiceJoined={hangout.voiceJoined}
+            voiceMuted={hangout.voiceMuted}
+            camEnabled={hangout.camEnabled}
+            pushToTalk={hangout.pushToTalk}
+            isSpeaking={hangout.isSpeaking}
+            localStream={hangout.localStream}
+            remoteStreams={hangout.remoteStreams}
+            onCopyInviteLink={handleCopyInviteLink}
+            onTransferHost={(id) => {
+              sync.transferHost(id);
+              sync.showToast('Host privileges transferred');
+            }}
+            onUpdateMemberRole={(id, role) => {
+              sync.updateMemberRole(id, role);
+              sync.showToast(role === 'moderator' ? 'Assigned moderator role' : 'Updated role to participant');
+            }}
+            onAdmitWaiting={sync.admitWaitingGuest}
+            onRejectWaiting={sync.rejectWaitingGuest}
+            onMuteMember={(id, muted) => sync.muteMember(id, muted)}
+            onRequestRemoveMember={(member) =>
+              setDestructiveConfirm({
+                title: `Remove ${member.name}?`,
+                description: `${member.name} will be disconnected from the watch party immediately.`,
+                confirmLabel: 'Remove participant',
+                onConfirm: () => sync.removeMember(member.id),
+              })
+            }
+            onLoadOlderChat={sync.loadOlderChat}
+            onSendChat={sync.sendChat}
+            onToggleChatReaction={sync.toggleReaction}
+            onSendPlayerReaction={sync.sendPlayerReaction}
+            onTypingChange={(typing) => {
+              if (!settings.hideActivityStatus) sync.setTypingStatus(typing);
+            }}
+            onToggleVoiceJoin={hangout.toggleVoiceJoin}
+            onToggleVoiceMute={hangout.toggleVoiceMute}
+            onToggleCamera={hangout.toggleCamera}
+            onTogglePushToTalk={() => hangout.setPushToTalk((p) => !p)}
+            onPushToTalkHold={hangout.handlePushToTalkHold}
+            onUpdatePartyMode={sync.updatePartyMode}
+            onRateMovie={sync.rateMovie}
+            onVoteTeam={sync.voteTeam}
+            onTriggerCelebration={sync.triggerCelebration}
+            onCreatePoll={sync.createPoll}
+            onVotePoll={sync.votePoll}
+            onClosePoll={sync.closePoll}
+            onGameAction={sync.gameAction}
+          />
+        )}
+      </main>
+
+      {/* Top Navigation Single-Page Overlays (Explore, My Rooms, Friends, Profile) */}
+      <NavigationOverlays
+        activeSection={activeNav}
+        onClose={() => setActiveNav('home')}
+        currentRoomCode={snapshot?.roomCode ?? null}
+        recentRooms={recentRooms}
+        friends={friends}
+        myFriendCode={myFriendCode}
+        userName={userName}
+        avatarAccent={avatarAccent}
+        statusText={statusText}
+        hideActivityStatus={settings.hideActivityStatus}
+        fetchPublicRooms={sync.fetchPublicRooms}
+        onJoinRoom={(code) => {
+          hangout.stopHardware();
+          sync.joinOrCreate({
+            name: userName.trim() || 'Arjun',
+            roomCode: code,
+            serverUrl: getDefaultWsUrl(),
+            avatarAccent,
+            statusText,
+          });
+        }}
+        onCreatePartyWithStream={(item) => {
+          hangout.stopHardware();
+          sync.joinOrCreate({
+            name: userName.trim() || 'Arjun',
+            serverUrl: getDefaultWsUrl(),
+            roomName: item.title,
+            category: item.category,
+            isPublic: true,
+            avatarAccent,
+            statusText,
+            videoTitle: item.title,
+            videoUrl: item.videoUrl,
+          });
+          sync.showToast(`Started party: ${item.title}`);
+        }}
+        onPlayStreamInCurrentRoom={handleLoadCuratedItem}
+        onAddFriend={(f) => {
+          const added: SavedFriend = {
+            id: `f-${Date.now()}`,
+            name: f.name,
+            code: f.code,
+            status: 'Watch Together friend',
+            accent: '#3B82F6',
+          };
+          setFriends((prev) => {
+            const next = [added, ...prev];
+            writeStoredJson('wt_friends', next);
+            return next;
+          });
+          sync.showToast(`Added ${f.name} to Friends`);
+        }}
+        onRemoveFriend={(id) => {
+          setFriends((prev) => {
+            const next = prev.filter((f) => f.id !== id);
+            writeStoredJson('wt_friends', next);
+            return next;
+          });
+        }}
+        onInviteFriend={async (friend) => {
+          if (snapshot) {
+            const fallbackUrl = `${window.location.origin}${window.location.pathname}?room=${snapshot.roomCode}`;
+            const signedUrl = (await sync.createSignedInviteLink()) || fallbackUrl;
+            navigator.clipboard?.writeText(signedUrl).catch(() => {});
+            sync.showToast(`Invite link copied for ${friend.name}`);
+          } else {
+            sync.showToast('Join or create a room first to invite friends');
+          }
+        }}
+        onSaveProfile={(profile) => {
+          handleUpdateUserName(profile.name);
+          setAvatarAccent(profile.avatarAccent);
+          setStatusText(profile.statusText);
+          updateLocalSettings({ hideActivityStatus: profile.hideActivityStatus });
+          try {
+            localStorage.setItem('wt_avatar_accent', profile.avatarAccent);
+            localStorage.setItem('wt_status_text', profile.statusText);
+          } catch {
+            // ignore
+          }
+          if (snapshot) {
+            sync.updateProfile({
+              name: profile.name,
+              avatarAccent: profile.avatarAccent,
+              statusText: profile.statusText,
+            });
+          }
+          sync.showToast('Profile updated');
+        }}
+      />
+
+      {/* Modals & Confirmation Dialogs */}
+      <WatchPartyModals
+        activeModal={activeModal}
+        onClose={() => setActiveModal(null)}
+        roomCode={snapshot?.roomCode ?? null}
+        roomSettings={snapshot?.settings}
+        members={snapshot?.members ?? []}
+        selfId={snapshot?.selfId ?? ''}
+        isHost={isHost}
+        userName={userName}
+        onUpdateUserName={handleUpdateUserName}
+        settings={settings}
+        onUpdateLocalSettings={updateLocalSettings}
+        onCreateRoom={(opts: {
+          roomName: string;
+          isPublic: boolean;
+          controlMode: ControlMode;
+          category: PartyCategory;
+          maxCapacity: number;
+          waitingRoomEnabled: boolean;
+        }) => {
+          hangout.stopHardware();
+          sync.joinOrCreate({
+            name: userName.trim() || 'Arjun',
+            serverUrl: getDefaultWsUrl(),
+            roomName: opts.roomName,
+            isPublic: opts.isPublic,
+            controlMode: opts.controlMode,
+            category: opts.category,
+            maxCapacity: opts.maxCapacity,
+            waitingRoomEnabled: opts.waitingRoomEnabled,
+            avatarAccent,
+            statusText,
+            videoTitle: 'Movie Night · Big Buck Bunny',
+            videoUrl: DEFAULT_BIG_BUCK_BUNNY_URL,
+          });
+          sync.showToast(`Created "${opts.roomName}" (${opts.maxCapacity} max)`);
+        }}
+        onJoinRoom={(code) => {
+          hangout.stopHardware();
+          sync.joinOrCreate({
+            name: userName.trim() || 'Arjun',
+            roomCode: code,
+            serverUrl: getDefaultWsUrl(),
+            avatarAccent,
+            statusText,
+          });
+        }}
+        onUpdateRoomSettings={sync.updateSettings}
+        onTransferHost={sync.transferHost}
+        onRequestEndRoom={() =>
+          setDestructiveConfirm({
+            title: 'End watch party for everyone?',
+            description:
+              'This permanently closes the room, clears the shared queue, and disconnects all participants.',
+            confirmLabel: 'End room',
+            onConfirm: () => {
+              hangout.stopHardware();
+              sync.endRoom();
+              setActiveModal(null);
+            },
+          })
+        }
+        destructiveConfirm={destructiveConfirm}
+        onCloseDestructive={() => setDestructiveConfirm(null)}
+        onToast={sync.showToast}
+      />
     </div>
   );
 }

@@ -1,14 +1,17 @@
 import { Camera, Flag, HelpCircle } from 'lucide-react';
 import { formatTimestamp } from '../../shared/sanitize.ts';
+import { PLAYBACK_RATES } from '../../shared/syncEngine.ts';
 import type { DoubtFlag, SharedNote } from '../../shared/types.ts';
 
 interface VideoTimelineStripProps {
   durationSec: number;
   currentTimeSec: number;
+  playbackRate: number;
   flags: DoubtFlag[];
   notes: SharedNote[];
   canControlRoom: boolean;
   onSeekTo: (timestampSec: number) => void;
+  onChangeRate?: (rate: number) => void;
   onFlagDoubt: () => void;
   onCaptureFrame?: () => void;
 }
@@ -18,10 +21,12 @@ const BUCKET_COUNT = 32;
 export function VideoTimelineStrip({
   durationSec,
   currentTimeSec,
+  playbackRate,
   flags,
   notes,
   canControlRoom,
   onSeekTo,
+  onChangeRate,
   onFlagDoubt,
   onCaptureFrame,
 }: VideoTimelineStripProps) {
@@ -141,14 +146,40 @@ export function VideoTimelineStrip({
         />
       </div>
 
-      <div className="flex items-center justify-between text-[11px] text-slate-400">
-        <span className="inline-flex items-center gap-1">
-          <Flag className="h-3 w-3 text-amber-400" aria-hidden="true" />
-          <span className="tabular-nums">{flags.length}</span> doubt flags
+      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+        <span className="inline-flex items-center gap-1 truncate">
+          <Flag className="h-3 w-3 text-amber-400 shrink-0" aria-hidden="true" />
+          <span className="tabular-nums">{flags.length}</span> doubts
           <span aria-hidden="true">·</span>
           <span className="tabular-nums">{notes.length}</span> notes
         </span>
-        <span>{canControlRoom ? 'Click bar to seek room' : 'Click bar to seek locally'}</span>
+        {onChangeRate && (
+          <div
+            role="group"
+            aria-label="Playback speed"
+            className="inline-flex items-center gap-0.5 rounded bg-slate-900 border border-slate-800 p-0.5 shrink-0"
+          >
+            {PLAYBACK_RATES.map((rate) => {
+              const selected = Math.abs(playbackRate - rate) < 0.01;
+              return (
+                <button
+                  key={rate}
+                  type="button"
+                  aria-pressed={selected}
+                  disabled={!canControlRoom}
+                  onClick={() => onChangeRate(rate)}
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-semibold tabular-nums transition-colors cursor-pointer disabled:opacity-50 ${
+                    selected
+                      ? 'bg-sky-600 text-white'
+                      : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800'
+                  }`}
+                >
+                  {rate}x
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );

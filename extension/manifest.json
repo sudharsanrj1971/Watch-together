@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "StudySync",
+  "name": "Watch Together",
   "version": "1.0.0",
-  "description": "Watch lectures and videos in low-latency sync with shared timestamped notes, doubt heatmaps, and AI study summaries.",
+  "description": "Watch movies, live sports, YouTube, and streams together in low-latency sync with real-time chat and reactions.",
   "permissions": [
     "activeTab",
     "storage",
@@ -14,7 +14,7 @@
     "*://*.youtube.com/*"
   ],
   "action": {
-    "default_title": "Open StudySync Side Panel",
+    "default_title": "Open Watch Together Side Panel",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",

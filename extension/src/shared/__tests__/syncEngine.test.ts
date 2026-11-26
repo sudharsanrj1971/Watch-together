@@ -4,6 +4,7 @@ import {
   computeExpectedPositionSec,
   decideDriftCorrection,
   getSyncHealthStatus,
+  PLAYBACK_RATES,
 } from '../syncEngine.ts';
 
 test('computeExpectedPositionSec freezes when paused and advances when playing', () => {
@@ -137,4 +138,38 @@ test('getSyncHealthStatus maps drift thresholds to green/yellow/red', () => {
   assert.deepEqual(getSyncHealthStatus(-140, true), { health: 'yellow', label: 'Adjusting' });
   assert.deepEqual(getSyncHealthStatus(260, true), { health: 'red', label: 'Drifting' });
   assert.deepEqual(getSyncHealthStatus(10, false), { health: 'red', label: 'Offline' });
+});
+
+test('PLAYBACK_RATES includes 0.5x..2x and drift adjustment supports 0.5x and 2x targets', () => {
+  assert.deepEqual([...PLAYBACK_RATES], [0.5, 1, 1.5, 2]);
+
+  const halfAhead = decideDriftCorrection({
+    actualPositionSec: 10.8,
+    expectedPositionSec: 10.0,
+    targetPlaybackRate: 0.5,
+    currentPlaybackRate: 0.5,
+    isPaused: false,
+    isBuffering: false,
+    isSeeking: false,
+    isAdjustingRate: false,
+  });
+  assert.equal(halfAhead.action, 'adjust_rate');
+  if (halfAhead.action === 'adjust_rate') {
+    assert.ok(halfAhead.playbackRate < 0.5 && halfAhead.playbackRate >= 0.25);
+  }
+
+  const doubleBehind = decideDriftCorrection({
+    actualPositionSec: 9.2,
+    expectedPositionSec: 10.0,
+    targetPlaybackRate: 2,
+    currentPlaybackRate: 2,
+    isPaused: false,
+    isBuffering: false,
+    isSeeking: false,
+    isAdjustingRate: false,
+  });
+  assert.equal(doubleBehind.action, 'adjust_rate');
+  if (doubleBehind.action === 'adjust_rate') {
+    assert.ok(doubleBehind.playbackRate > 2);
+  }
 });

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { buildGameRound, matchesGuess, serializeGameForMember } from '../partyGames.ts';
 import { ClientMessageSchema, createOriginChecker, sanitizeString } from '../protocol.ts';
 
 test('ClientMessageSchema validates compact sync events under 200 bytes', () => {
@@ -77,6 +78,93 @@ test('TypingStatusMessageSchema validates boolean typing_status payloads', () =>
     ClientMessageSchema.safeParse({ type: 'typing_status', isTyping: 'yes' }).success,
     false
   );
+});
+
+test('Entertainment protocol schemas validate party mode, polls, games, ratings, celebrations, spoilers, and WebRTC signaling', () => {
+  assert.equal(
+    ClientMessageSchema.safeParse({
+      type: 'party_mode_update',
+      category: 'sports',
+      sportType: 'cricket',
+      teamA: 'India',
+      teamB: 'Australia',
+      spoilerFree: true,
+    }).success,
+    true
+  );
+  assert.equal(
+    ClientMessageSchema.safeParse({
+      type: 'poll_create',
+      question: 'Who wins tonight?',
+      options: ['Home FC', 'Away United'],
+    }).success,
+    true
+  );
+  assert.equal(
+    ClientMessageSchema.safeParse({
+      type: 'poll_vote',
+      pollId: 'p1',
+      optionId: 'opt0',
+    }).success,
+    true
+  );
+  assert.equal(
+    ClientMessageSchema.safeParse({
+      type: 'game_action',
+      action: 'start',
+      kind: 'movie_trivia',
+    }).success,
+    true
+  );
+  assert.equal(
+    ClientMessageSchema.safeParse({ type: 'movie_rate', rating: 5 }).success,
+    true
+  );
+  assert.equal(
+    ClientMessageSchema.safeParse({ type: 'movie_rate', rating: 9 }).success,
+    false
+  );
+  assert.equal(
+    ClientMessageSchema.safeParse({
+      type: 'celebration_trigger',
+      label: 'GOAL!',
+      emoji: '🔥',
+    }).success,
+    true
+  );
+  assert.equal(
+    ClientMessageSchema.safeParse({
+      type: 'chat',
+      text: 'The villain returns at the end!',
+      spoiler: true,
+      sticker: 'plot-twist',
+    }).success,
+    true
+  );
+  assert.equal(
+    ClientMessageSchema.safeParse({
+      type: 'rtc_signal',
+      targetMemberId: 'm2',
+      signal: { kind: 'offer', sdp: 'v=0\r\n...' },
+    }).success,
+    true
+  );
+});
+
+test('PartyGames engine hides Charades answer from non-actors and matches fuzzy guesses', () => {
+  const round = buildGameRound('charades', 1, {}, [
+    { id: 'actor1', name: 'Arjun' },
+    { id: 'guesser2', name: 'Priya' },
+  ]);
+
+  const forActor = serializeGameForMember(round, 'actor1');
+  const forGuesser = serializeGameForMember(round, 'guesser2');
+
+  assert.ok(forActor?.prompt.includes('Act this out:'));
+  assert.ok(!forGuesser?.prompt.includes('Act this out:'));
+  assert.equal(matchesGuess('The Lion King', 'The Lion King'), true);
+  assert.equal(matchesGuess('lion king', 'The Lion King'), true);
+  assert.equal(matchesGuess('unrelated title', 'The Lion King'), false);
 });
 
 test('createOriginChecker allows Cloud Run, forwarded host, loopback, extension, and blocks untrusted origins', () => {

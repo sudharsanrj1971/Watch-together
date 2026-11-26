@@ -31,8 +31,8 @@ import { VideoTimelineStrip } from './components/VideoTimelineStrip.tsx';
 type ActiveTab = 'notes' | 'doubts' | 'chat' | 'members' | 'summary' | 'settings';
 
 const DEFAULT_PREFS: UserPreferences = {
-  displayName: 'Student',
-  serverUrl: 'ws://localhost:8080',
+  displayName: 'Guest',
+  serverUrl: 'ws://localhost:3000/ws',
   debugMode: false,
 };
 
@@ -127,7 +127,7 @@ export default function App() {
     };
   }, []);
 
-  // Update live lecture timestamp every 500ms while inside a room
+  // Update live playback timestamp every 500ms while inside a room
   useEffect(() => {
     if (!status.snapshot) {
       setLiveTimeSec(status.videoInfo?.currentTimeSec ?? 0);
@@ -215,7 +215,7 @@ export default function App() {
       <header className="flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-800 bg-slate-950">
         <div className="min-w-0">
           <div className="text-xs font-bold tracking-tight text-slate-100 truncate">
-            {snapshot.state.videoTitle || 'StudySync Room'}
+            {snapshot.state.videoTitle || 'Watch Together Room'}
           </div>
           <div className="text-[11px] text-slate-400">
             {snapshot.settings.controlMode === 'everyone' ? 'Shared control' : 'Host control'}
@@ -269,10 +269,12 @@ export default function App() {
       <VideoTimelineStrip
         durationSec={snapshot.state.durationSec || status.videoInfo?.durationSec || 0}
         currentTimeSec={liveTimeSec}
+        playbackRate={snapshot.state.playbackRate}
         flags={snapshot.flags}
         notes={snapshot.notes}
         canControlRoom={canControlRoom}
         onSeekTo={(ts) => sendToOffscreen({ type: 'seek_to', timestampSec: ts, roomWide: canControlRoom })}
+        onChangeRate={(rate) => sendToOffscreen({ type: 'set_rate', rate })}
         onFlagDoubt={() =>
           sendToOffscreen({ type: 'add_flag', timestampSec: liveTimeSec, anonymous: true })
         }

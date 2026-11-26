@@ -12,7 +12,7 @@ interface ChatPanelProps {
   onTypingChange: (isTyping: boolean) => void;
 }
 
-const REACTION_OPTIONS: ReactionEmoji[] = ['👍', '💡', '❓', '🔥'];
+const REACTION_OPTIONS: ReactionEmoji[] = ['❤️', '😂', '🔥', '👏', '😮', '👍'];
 const TYPING_HEARTBEAT_MS = 2000;
 const TYPING_IDLE_STOP_MS = 2500;
 
@@ -155,7 +155,7 @@ export function ChatPanel({
       <div className="flex-1 overflow-y-auto px-3 py-2.5 space-y-2.5">
         {messages.length === 0 ? (
           <div className="rounded-lg border border-dashed border-slate-800 p-4 text-center text-xs text-slate-400">
-            No messages yet. Say hello or ask a question to your study group.
+            No messages yet. Say hello or drop a quick reaction to your watch party.
           </div>
         ) : (
           messages.map((msg) => {
@@ -256,7 +256,7 @@ export function ChatPanel({
           onChange={handleInputChange}
           onBlur={clearTypingState}
           maxLength={500}
-          placeholder="Message your study group..."
+          placeholder="Message your watch party..."
           className="flex-1 min-w-0 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
         />
         <button

@@ -29,13 +29,34 @@ const RoomCodeSchema = z
   .toUpperCase()
   .regex(/^[A-Z0-9]{6}$/, 'Room code must be 6 alphanumeric characters');
 
-const ReactionEmojiSchema = z.enum(['👍', '💡', '❓', '🔥']);
+const ReactionEmojiSchema = z.enum(['❤️', '😂', '🔥', '😭', '😮', '👏', '💀', '👍', '💡', '❓']);
+
+const PartyCategorySchema = z.enum(['movie', 'sports', 'youtube', 'music', 'gaming']);
+const SportKindSchema = z.enum(['cricket', 'football', 'basketball']);
+const PartyGameKindSchema = z.enum([
+  'truth_dare',
+  'would_rather',
+  'movie_trivia',
+  'guess_movie',
+  'quick_poll',
+  'guess_song',
+  'charades',
+]);
 
 export const JoinMessageSchema = z.object({
   type: z.literal('join'),
   roomCode: RoomCodeSchema.optional(),
   name: z.string().min(1).max(40),
-  sessionToken: z.string().max(128).optional(),
+  sessionToken: z.string().max(512).optional(),
+  inviteToken: z.string().max(512).optional(),
+  roomName: z.string().max(120).optional(),
+  isPublic: z.boolean().optional(),
+  controlMode: z.enum(['host-only', 'everyone']).optional(),
+  category: PartyCategorySchema.optional(),
+  maxCapacity: z.number().int().min(2).max(1000).optional(),
+  waitingRoomEnabled: z.boolean().optional(),
+  avatarAccent: z.string().max(32).optional(),
+  statusText: z.string().max(80).optional(),
   videoUrl: SafeUrlSchema.optional(),
   videoId: z.string().max(256).optional(),
   videoTitle: z.string().max(200).optional(),
@@ -81,6 +102,10 @@ export const ResyncMessageSchema = z.object({
   actionId: z.string().min(1).max(32),
 });
 
+export const SyncRequestMessageSchema = z.object({
+  type: z.literal('sync_request'),
+});
+
 export const BufferingMessageSchema = z.object({
   type: z.literal('buffering'),
   buffering: z.boolean(),
@@ -96,6 +121,15 @@ export const PingMessageSchema = z.object({
 export const ChatMessageSchema = z.object({
   type: z.literal('chat'),
   text: z.string().min(1).max(1000),
+  spoiler: z.boolean().optional(),
+  sticker: z.string().max(48).optional(),
+  replyTo: z
+    .object({
+      id: z.string().min(1).max(64),
+      authorName: z.string().min(1).max(40),
+      text: z.string().min(1).max(240),
+    })
+    .optional(),
 });
 
 export const ChatReactMessageSchema = z.object({
@@ -104,9 +138,95 @@ export const ChatReactMessageSchema = z.object({
   emoji: ReactionEmojiSchema,
 });
 
+export const PlayerReactMessageSchema = z.object({
+  type: z.literal('player_react'),
+  emoji: ReactionEmojiSchema,
+});
+
 export const TypingStatusMessageSchema = z.object({
   type: z.literal('typing_status'),
   isTyping: z.boolean(),
+});
+
+export const VoiceStateMessageSchema = z.object({
+  type: z.literal('voice_state'),
+  voiceJoined: z.boolean(),
+  voiceMuted: z.boolean(),
+  isSpeaking: z.boolean(),
+  camEnabled: z.boolean().optional(),
+});
+
+export const ProfileUpdateMessageSchema = z.object({
+  type: z.literal('profile_update'),
+  name: z.string().min(1).max(40).optional(),
+  avatarAccent: z.string().max(32).optional(),
+  statusText: z.string().max(80).optional(),
+});
+
+export const RtcSignalMessageSchema = z.object({
+  type: z.literal('rtc_signal'),
+  targetMemberId: z.string().min(1).max(64),
+  signal: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('offer'), sdp: z.string().min(1).max(20000) }),
+    z.object({ kind: z.literal('answer'), sdp: z.string().min(1).max(20000) }),
+    z.object({
+      kind: z.literal('ice'),
+      candidate: z.string().max(4096),
+      sdpMid: z.string().max(64).nullable().optional(),
+      sdpMLineIndex: z.number().int().min(0).max(32).nullable().optional(),
+    }),
+  ]),
+});
+
+export const PartyModeUpdateMessageSchema = z.object({
+  type: z.literal('party_mode_update'),
+  category: PartyCategorySchema.optional(),
+  intermission: z.boolean().optional(),
+  spoilerFree: z.boolean().optional(),
+  countdownSec: z.number().int().min(0).max(30).optional(),
+  sportType: SportKindSchema.optional(),
+  teamA: z.string().min(1).max(40).optional(),
+  teamB: z.string().min(1).max(40).optional(),
+});
+
+export const MovieRateMessageSchema = z.object({
+  type: z.literal('movie_rate'),
+  rating: z.number().int().min(1).max(5),
+});
+
+export const TeamVoteMessageSchema = z.object({
+  type: z.literal('team_vote'),
+  side: z.enum(['A', 'B']),
+});
+
+export const CelebrationTriggerMessageSchema = z.object({
+  type: z.literal('celebration_trigger'),
+  label: z.string().min(1).max(40),
+  emoji: ReactionEmojiSchema,
+});
+
+export const PollCreateMessageSchema = z.object({
+  type: z.literal('poll_create'),
+  question: z.string().min(1).max(160),
+  options: z.array(z.string().min(1).max(60)).min(2).max(5),
+});
+
+export const PollVoteMessageSchema = z.object({
+  type: z.literal('poll_vote'),
+  pollId: z.string().min(1).max(64),
+  optionId: z.string().min(1).max(64),
+});
+
+export const PollCloseMessageSchema = z.object({
+  type: z.literal('poll_close'),
+});
+
+export const GameActionMessageSchema = z.object({
+  type: z.literal('game_action'),
+  action: z.enum(['start', 'next', 'vote', 'guess', 'reveal', 'end']),
+  kind: PartyGameKindSchema.optional(),
+  optionIndex: z.number().int().min(0).max(10).optional(),
+  guessText: z.string().max(120).optional(),
 });
 
 const THUMBNAIL_DATA_URL_REGEX = /^data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$/;
@@ -141,10 +261,53 @@ export const HostTransferMessageSchema = z.object({
   targetMemberId: z.string().min(1).max(64),
 });
 
+export const MuteMemberMessageSchema = z.object({
+  type: z.literal('mute_member'),
+  targetMemberId: z.string().min(1).max(64),
+  muted: z.boolean(),
+});
+
+export const RemoveMemberMessageSchema = z.object({
+  type: z.literal('remove_member'),
+  targetMemberId: z.string().min(1).max(64),
+});
+
+export const EndRoomMessageSchema = z.object({
+  type: z.literal('end_room'),
+});
+
 export const UpdateSettingsMessageSchema = z.object({
   type: z.literal('update_settings'),
   controlMode: z.enum(['host-only', 'everyone']).optional(),
   waitForEveryone: z.boolean().optional(),
+  roomName: z.string().max(120).optional(),
+  isPublic: z.boolean().optional(),
+  locked: z.boolean().optional(),
+  maxCapacity: z.number().int().min(2).max(1000).optional(),
+  waitingRoomEnabled: z.boolean().optional(),
+  category: PartyCategorySchema.optional(),
+});
+
+export const RoleUpdateMessageSchema = z.object({
+  type: z.literal('role_update'),
+  targetMemberId: z.string().min(1).max(64),
+  role: z.enum(['moderator', 'participant']),
+});
+
+export const WaitingAdmitMessageSchema = z.object({
+  type: z.literal('waiting_admit'),
+  targetWaitingId: z.string().min(1).max(64),
+});
+
+export const WaitingRejectMessageSchema = z.object({
+  type: z.literal('waiting_reject'),
+  targetWaitingId: z.string().min(1).max(64),
+});
+
+export const SyncTelemetryMessageSchema = z.object({
+  type: z.literal('sync_telemetry'),
+  driftMs: z.number().min(-120000).max(120000),
+  rttMs: z.number().min(0).max(60000).optional(),
 });
 
 export const UpdateVideoMessageSchema = z.object({
@@ -153,6 +316,42 @@ export const UpdateVideoMessageSchema = z.object({
   videoId: z.string().max(256),
   videoTitle: z.string().max(200),
   durationSec: z.number().min(0).max(86400),
+});
+
+export const QueueAddMessageSchema = z.object({
+  type: z.literal('queue_add'),
+  item: z.object({
+    title: z.string().min(1).max(200),
+    videoUrl: SafeUrlSchema,
+    videoId: z.string().max(256),
+    durationSec: z.number().min(0).max(86400),
+    thumbnailUrl: SafeUrlSchema.optional(),
+    sourceKind: z.enum(['youtube', 'mp4', 'local', 'demo']),
+  }),
+  playNow: z.boolean().optional(),
+  playNext: z.boolean().optional(),
+});
+
+export const QueueRemoveMessageSchema = z.object({
+  type: z.literal('queue_remove'),
+  itemId: z.string().min(1).max(64),
+});
+
+export const QueueReorderMessageSchema = z.object({
+  type: z.literal('queue_reorder'),
+  fromIndex: z.number().int().min(0).max(200),
+  toIndex: z.number().int().min(0).max(200),
+});
+
+export const QueuePlayIndexMessageSchema = z.object({
+  type: z.literal('queue_play_index'),
+  index: z.number().int().min(0).max(200),
+});
+
+export const QueueSettingsMessageSchema = z.object({
+  type: z.literal('queue_settings'),
+  shuffle: z.boolean().optional(),
+  repeatMode: z.enum(['off', 'all', 'one']).optional(),
 });
 
 export const RequestSummaryMessageSchema = z.object({
@@ -168,17 +367,42 @@ export const ClientMessageSchema = z.discriminatedUnion('type', [
   SeekMessageSchema,
   RateMessageSchema,
   ResyncMessageSchema,
+  SyncRequestMessageSchema,
   BufferingMessageSchema,
   PingMessageSchema,
   ChatMessageSchema,
   ChatReactMessageSchema,
+  PlayerReactMessageSchema,
   TypingStatusMessageSchema,
+  VoiceStateMessageSchema,
+  ProfileUpdateMessageSchema,
+  RtcSignalMessageSchema,
+  PartyModeUpdateMessageSchema,
+  MovieRateMessageSchema,
+  TeamVoteMessageSchema,
+  CelebrationTriggerMessageSchema,
+  PollCreateMessageSchema,
+  PollVoteMessageSchema,
+  PollCloseMessageSchema,
+  GameActionMessageSchema,
   NoteMessageSchema,
   FlagMessageSchema,
   FlagUpvoteMessageSchema,
   HostTransferMessageSchema,
+  MuteMemberMessageSchema,
+  RemoveMemberMessageSchema,
+  EndRoomMessageSchema,
   UpdateSettingsMessageSchema,
+  RoleUpdateMessageSchema,
+  WaitingAdmitMessageSchema,
+  WaitingRejectMessageSchema,
+  SyncTelemetryMessageSchema,
   UpdateVideoMessageSchema,
+  QueueAddMessageSchema,
+  QueueRemoveMessageSchema,
+  QueueReorderMessageSchema,
+  QueuePlayIndexMessageSchema,
+  QueueSettingsMessageSchema,
   RequestSummaryMessageSchema,
 ]);
 

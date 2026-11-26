@@ -1,5 +1,14 @@
 import type { PlaybackState, SyncHealthLevel } from './types.ts';
 
+export const PLAYBACK_RATES = [0.5, 1, 1.5, 2] as const;
+export const PLAYER_SPEED_OPTIONS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const;
+export type AllowedPlaybackRate = (typeof PLAYBACK_RATES)[number];
+
+export function normalizePlaybackRate(rate: number): number {
+  if (!Number.isFinite(rate)) return 1;
+  return Math.min(4, Math.max(0.25, Number(rate.toFixed(2))));
+}
+
 export const DRIFT_IGNORE_MS = 60;
 export const DRIFT_RESTORE_MS = 30;
 export const DRIFT_HARD_SEEK_MS = 1500;
@@ -104,7 +113,7 @@ export function decideDriftCorrection(input: DriftDecisionInput): DriftDecision 
     const delta = Math.min(MAX_RATE_DELTA, absDriftMs / 10000);
     // If driftMs > 0 (ahead), slow down; if driftMs < 0 (behind), speed up
     const factor = driftMs > 0 ? 1 - delta : 1 + delta;
-    const adjustedRate = Number(Math.max(0.5, Math.min(2.5, targetRate * factor)).toFixed(4));
+    const adjustedRate = Number(Math.max(0.25, Math.min(4, targetRate * factor)).toFixed(4));
 
     return {
       action: 'adjust_rate',
@@ -124,7 +133,7 @@ export function decideDriftCorrection(input: DriftDecisionInput): DriftDecision 
 
   const delta = Math.min(MAX_RATE_DELTA, absDriftMs / 10000);
   const factor = driftMs > 0 ? 1 - delta : 1 + delta;
-  const adjustedRate = Number(Math.max(0.5, Math.min(2.5, targetRate * factor)).toFixed(4));
+  const adjustedRate = Number(Math.max(0.25, Math.min(4, targetRate * factor)).toFixed(4));
 
   return {
     action: 'adjust_rate',
