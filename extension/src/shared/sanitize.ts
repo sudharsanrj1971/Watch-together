@@ -33,8 +33,13 @@ export function isSafeThumbnailDataUrl(value: string | undefined): value is stri
 export function sanitizeWsUrl(rawUrl: string): string | null {
   try {
     const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol === 'http:') parsed.protocol = 'ws:';
+    if (parsed.protocol === 'https:') parsed.protocol = 'wss:';
     if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
       return null;
+    }
+    if (!parsed.pathname || parsed.pathname === '/') {
+      parsed.pathname = '/ws';
     }
     return parsed.toString();
   } catch {

@@ -66,6 +66,8 @@ interface VideoPlayerStageProps {
   localFileUrl: string | null;
   theaterMode: boolean;
   defaultVolume: number;
+  speakerDeviceId?: string;
+  shortcutsEnabled?: boolean;
   reactionSfxEnabled: boolean;
   loopPlayback: boolean;
   floatingReactions: FloatingReaction[];
@@ -128,6 +130,8 @@ export function VideoPlayerStage({
   localFileUrl,
   theaterMode,
   defaultVolume,
+  speakerDeviceId,
+  shortcutsEnabled = true,
   reactionSfxEnabled,
   loopPlayback,
   floatingReactions,
@@ -238,12 +242,46 @@ export function VideoPlayerStage({
   }, [countdownEndAt, serverNow]);
 
   useEffect(() => {
-    if (videoRef.current) {
-      videoRef.current.volume = muted ? 0 : volume;
-      videoRef.current.muted = muted;
-      videoRef.current.loop = loopPlayback;
+    const v = videoRef.current as (HTMLVideoElement & { setSinkId?: (id: string) => Promise<void> }) | null;
+    if (v) {
+      v.volume = muted ? 0 : volume;
+      v.muted = muted;
+      v.loop = loopPlayback || snapshot?.settings.repeatMode === 'one';
+      if (speakerDeviceId && typeof v.setSinkId === 'function') {
+        const sinkId = speakerDeviceId === 'default' ? '' : speakerDeviceId;
+        v.setSinkId(sinkId).catch(() => {});
+      }
     }
-  }, [loopPlayback, muted, videoRef, volume]);
+  }, [loopPlayback, muted, snapshot?.settings.repeatMode, speakerDeviceId, videoRef, volume]);
+
+  useEffect(() => {
+    if (!shortcutsEnabled) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const key = e.key.toLowerCase();
+      if (key === 'm') {
+        e.preventDefault();
+        setMuted((m) => !m);
+      } else if (key === 'f') {
+        e.preventDefault();
+        void handleToggleFullscreen();
+      } else if (key === 'c') {
+        e.preventDefault();
+        setSubtitlesEnabled((s) => !s);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [shortcutsEnabled]);
 
   useEffect(() => {
     if (!youtubeId) {
@@ -446,7 +484,7 @@ export function VideoPlayerStage({
           src={rawVideoUrl}
           preload="auto"
           playsInline
-          loop={loopPlayback}
+          loop={loopPlayback || snapshot?.settings.repeatMode === 'one'}
           className="absolute inset-0 w-full h-full object-contain bg-black"
           onLoadStart={() => setVideoLoading(true)}
           onLoadedData={() => setVideoLoading(false)}
@@ -1020,13 +1058,21 @@ export function VideoPlayerStage({
                   aria-label="Audio track"
                   className="absolute bottom-11 right-0 w-44 wp-surface p-1 z-30 space-y-0.5"
                 >
-                  {availableAudioTracks.map((track) => (
+                  {availableAudioTracks.map((track, idx) => (
                     <button
                       key={track}
                       type="button"
                       role="menuitemradio"
                       aria-checked={audioTrackLabel === track}
                       onClick={() => {
+                        const v = videoRef.current as (HTMLVideoElement & {
+                          audioTracks?: ArrayLike<{ enabled: boolean }>;
+                        }) | null;
+                        if (v?.audioTracks && v.audioTracks.length > 0) {
+                          for (let i = 0; i < v.audioTracks.length; i += 1) {
+                            v.audioTracks[i].enabled = i === idx;
+                          }
+                        }
                         setAudioTrackLabel(track);
                         setShowAudioMenu(false);
                         onToast(`Audio track: ${track}`);

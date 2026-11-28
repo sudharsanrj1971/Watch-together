@@ -1,24 +1,33 @@
-import { Crown, Loader2 } from 'lucide-react';
+import { Crown, Loader2, Shield } from 'lucide-react';
 import type { RoomMember } from '../../shared/types.ts';
 
 interface MembersPanelProps {
   members: RoomMember[];
+  maxCapacity?: number;
   selfId: string;
   onTransferHost: (targetMemberId: string) => void;
 }
 
-export function MembersPanel({ members, selfId, onTransferHost }: MembersPanelProps) {
+export function MembersPanel({
+  members,
+  maxCapacity = 100,
+  selfId,
+  onTransferHost,
+}: MembersPanelProps) {
   const selfIsHost = Boolean(members.find((m) => m.id === selfId)?.isHost);
 
   return (
     <div className="p-3 space-y-2 overflow-y-auto h-full">
       <div className="flex items-center justify-between text-xs text-slate-400 pb-1">
-        <span>Participants ({members.length} / 20)</span>
+        <span>
+          Participants ({members.length} / {maxCapacity})
+        </span>
         <span>Live RTT</span>
       </div>
 
       {members.map((member) => {
         const isSelf = member.id === selfId;
+        const isModerator = !member.isHost && member.role === 'moderator';
         return (
           <div
             key={member.id}
@@ -29,13 +38,16 @@ export function MembersPanel({ members, selfId, onTransferHost }: MembersPanelPr
                 {member.isHost && (
                   <Crown className="h-3.5 w-3.5 text-amber-400 shrink-0" aria-label="Host" />
                 )}
+                {isModerator && (
+                  <Shield className="h-3.5 w-3.5 text-sky-400 shrink-0" aria-label="Moderator" />
+                )}
                 <span className="text-xs font-semibold text-slate-100 truncate">
                   {member.name}
                   {isSelf ? ' (You)' : ''}
                 </span>
               </div>
               <div className="flex items-center gap-1.5 text-[11px] text-slate-400 mt-0.5">
-                <span>{member.isHost ? 'Host' : 'Member'}</span>
+                <span>{member.isHost ? 'Host' : isModerator ? 'Moderator' : 'Member'}</span>
                 <span aria-hidden="true">·</span>
                 {member.buffering ? (
                   <span className="inline-flex items-center gap-1 text-amber-300">

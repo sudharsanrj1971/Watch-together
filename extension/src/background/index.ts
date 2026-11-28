@@ -3,7 +3,19 @@ const OFFSCREEN_PATH = 'offscreen.html';
 let offscreenPort: chrome.runtime.Port | null = null;
 const sidePanelPorts = new Set<chrome.runtime.Port>();
 const contentPorts = new Map<number, chrome.runtime.Port>();
+const pendingOffscreenMessages: Array<Record<string, unknown>> = [];
 let activeTabId: number | null = null;
+
+function forwardToOffscreen(envelope: Record<string, unknown>): void {
+  if (offscreenPort) {
+    offscreenPort.postMessage(envelope);
+    return;
+  }
+  if (pendingOffscreenMessages.length >= 50) {
+    pendingOffscreenMessages.shift();
+  }
+  pendingOffscreenMessages.push(envelope);
+}
 
 async function ensureOffscreenDocument(): Promise<void> {
   if (typeof chrome.offscreen === 'undefined') return;
@@ -71,6 +83,13 @@ chrome.tabs.onActivated.addListener(({ tabId }) => {
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name === 'studysync-offscreen') {
     offscreenPort = port;
+    while (pendingOffscreenMessages.length > 0) {
+      const queued = pendingOffscreenMessages.shift();
+      if (queued) port.postMessage(queued);
+    }
+    if (sidePanelPorts.size > 0) {
+      port.postMessage({ source: 'sidepanel', payload: { type: 'get_status' } });
+    }
     port.onMessage.addListener((msg) => {
       if (msg?.target === 'sidepanel') {
         for (const sp of sidePanelPorts) {
@@ -117,7 +136,7 @@ chrome.runtime.onConnect.addListener((port) => {
         return;
       }
       await ensureOffscreenDocument();
-      offscreenPort?.postMessage({ source: 'sidepanel', payload: msg });
+      forwardToOffscreen({ source: 'sidepanel', payload: msg });
     });
 
     port.onDisconnect.addListener(() => {
@@ -144,7 +163,7 @@ chrome.runtime.onConnect.addListener((port) => {
         return;
       }
       await ensureOffscreenDocument();
-      offscreenPort?.postMessage({ source: 'content', tabId, payload: msg });
+      forwardToOffscreen({ source: 'content', tabId, payload: msg });
     });
 
     port.onDisconnect.addListener(() => {

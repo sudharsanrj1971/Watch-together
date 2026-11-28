@@ -131,20 +131,25 @@ export function validateVideoSourceUrl(rawInput: string): ParsedVideoSource {
   };
 }
 
-export function extractRoomCodeFromInput(raw: string): string | null {
+export function extractInviteFromInput(raw: string): { roomCode: string; inviteToken?: string } | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   if (/^[A-Za-z0-9]{6}$/.test(trimmed)) {
-    return trimmed.toUpperCase();
+    return { roomCode: trimmed.toUpperCase() };
   }
   try {
     const parsed = new URL(trimmed);
     const param = parsed.searchParams.get('room');
     if (param && /^[A-Za-z0-9]{6}$/.test(param.trim())) {
-      return param.trim().toUpperCase();
+      const invite = parsed.searchParams.get('invite')?.trim() || undefined;
+      return { roomCode: param.trim().toUpperCase(), inviteToken: invite };
     }
   } catch {
     // ignore URL parse error
   }
   return null;
+}
+
+export function extractRoomCodeFromInput(raw: string): string | null {
+  return extractInviteFromInput(raw)?.roomCode ?? null;
 }

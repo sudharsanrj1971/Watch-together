@@ -79,6 +79,8 @@ interface RightSidebarProps {
   isSpeaking: boolean;
   localStream: MediaStream | null;
   remoteStreams: Record<string, MediaStream>;
+  joinLeaveAlerts?: boolean;
+  speakerDeviceId?: string;
   onCopyInviteLink: () => void;
   onTransferHost: (memberId: string) => void;
   onUpdateMemberRole?: (memberId: string, role: 'moderator' | 'participant') => void;
@@ -180,6 +182,8 @@ export function RightSidebar({
   isSpeaking,
   localStream,
   remoteStreams,
+  joinLeaveAlerts = true,
+  speakerDeviceId,
   onCopyInviteLink,
   onTransferHost,
   onUpdateMemberRole,
@@ -234,6 +238,17 @@ export function RightSidebar({
   const isModerator = isHost || selfMember?.role === 'moderator';
   const isSelfMutedByHost = Boolean(selfMember?.muted);
   const typingLabel = formatTypingStatus(typingUsers);
+
+  const visibleMessages = useMemo(() => {
+    if (joinLeaveAlerts) return messages;
+    return messages.filter(
+      (m) =>
+        !(
+          m.kind === 'system' &&
+          (m.text.endsWith(' joined the watch party') || m.text.endsWith(' left'))
+        )
+    );
+  }, [joinLeaveAlerts, messages]);
 
   const filteredMembers = useMemo(() => {
     const q = memberSearch.trim().toLowerCase();
@@ -602,6 +617,7 @@ export function RightSidebar({
             selfId={selfId}
             localStream={localStream}
             remoteStreams={remoteStreams}
+            speakerDeviceId={speakerDeviceId}
           />
 
           <div className="px-4 py-2.5 border-b border-[#232A3D]/70 space-y-2">
@@ -1029,7 +1045,7 @@ export function RightSidebar({
                 </button>
               </div>
             )}
-            {messages.length === 0 ? (
+            {visibleMessages.length === 0 ? (
               <div className="rounded-[12px] border border-dashed border-[#232A3D] p-6 text-center space-y-1 my-4">
                 <p className="text-[13px] font-medium">Party chat is open</p>
                 <p className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>
@@ -1037,7 +1053,7 @@ export function RightSidebar({
                 </p>
               </div>
             ) : (
-              messages.map((msg) => {
+              visibleMessages.map((msg) => {
                 if (msg.kind === 'system') {
                   return (
                     <div

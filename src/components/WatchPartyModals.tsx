@@ -2,8 +2,10 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Check,
+  CheckCircle2,
   ClipboardPaste,
   Copy,
+  Download,
   Crown,
   Film,
   Gamepad2,
@@ -14,9 +16,12 @@ import {
   Mic,
   Moon,
   Music,
+  Puzzle,
   QrCode,
+  RefreshCw,
   Shield,
   Sun,
+  Terminal,
   Trash2,
   Trophy,
   Tv,
@@ -33,7 +38,7 @@ import type {
 } from '../../extension/src/shared/types.ts';
 import { CATEGORY_META } from '../utils/entertainmentCatalog.ts';
 import { generateQrMatrix } from '../utils/qrCode.ts';
-import { extractRoomCodeFromInput } from '../utils/videoSource.ts';
+import { extractInviteFromInput } from '../utils/videoSource.ts';
 
 export type ActiveModalType =
   | null
@@ -41,7 +46,8 @@ export type ActiveModalType =
   | 'invite'
   | 'join'
   | 'settings'
-  | 'manage';
+  | 'manage'
+  | 'extension';
 
 export interface WatchPartySettingsState {
   theme: 'dark' | 'light';
@@ -83,7 +89,8 @@ interface WatchPartyModalsProps {
     maxCapacity: number;
     waitingRoomEnabled: boolean;
   }) => void;
-  onJoinRoom: (roomCode: string) => void;
+  onJoinRoom: (roomCode: string, inviteToken?: string) => void;
+  onCreateInviteLink?: () => Promise<string | null>;
   onUpdateRoomSettings: (update: {
     controlMode?: ControlMode;
     waitForEveryone?: boolean;
@@ -207,6 +214,7 @@ export function WatchPartyModals({
   onUpdateLocalSettings,
   onCreateRoom,
   onJoinRoom,
+  onCreateInviteLink,
   onUpdateRoomSettings,
   onTransferHost,
   onRequestEndRoom,
@@ -241,6 +249,40 @@ export function WatchPartyModals({
   const [audioInputs, setAudioInputs] = useState<MediaDeviceInfo[]>([]);
   const [audioOutputs, setAudioOutputs] = useState<MediaDeviceInfo[]>([]);
 
+  const [extStatus, setExtStatus] = useState<{
+    loading: boolean;
+    error: string | null;
+    manifest: {
+      name: string;
+      version: string;
+      description: string;
+      minimum_chrome_version?: string;
+      permissions: string[];
+      host_permissions: string[];
+    } | null;
+    validation: {
+      valid: boolean;
+      errors: string[];
+      warnings: string[];
+      fileCount: number;
+      totalBytes: number;
+    } | null;
+    defaultWsUrl: string;
+    privacyPolicyUrl: string;
+    cwsConfigured: boolean;
+  }>({
+    loading: false,
+    error: null,
+    manifest: null,
+    validation: null,
+    defaultWsUrl: '',
+    privacyPolicyUrl: '/api/extension/privacy',
+    cwsConfigured: false,
+  });
+  const [extWsOverride, setExtWsOverride] = useState('');
+  const [extModeTab, setExtModeTab] = useState<'package' | 'cws'>('package');
+  const [extDownloading, setExtDownloading] = useState(false);
+
   useEffect(() => {
     if (activeModal === 'invite' && roomSettings) {
       setCreateRoomName(roomSettings.roomName || 'Midnight Watch Lounge');
@@ -249,6 +291,13 @@ export function WatchPartyModals({
       setCreateHostOnly(roomSettings.controlMode === 'host-only');
       setCreateMaxCapacity(roomSettings.maxCapacity ?? 100);
       setCreateWaitingRoom(Boolean(roomSettings.waitingRoomEnabled));
+    } else if (activeModal === 'create') {
+      setCreateRoomName('Friday Movie Night');
+      setCreateCategory('movie');
+      setCreatePublic(true);
+      setCreateHostOnly(false);
+      setCreateMaxCapacity(100);
+      setCreateWaitingRoom(false);
     }
   }, [activeModal, roomSettings]);
 
@@ -264,10 +313,84 @@ export function WatchPartyModals({
       .catch(() => {});
   }, [activeModal]);
 
-  const inviteUrl =
+  async function loadExtensionStatus(rebuild = false) {
+    setExtStatus((prev) => ({ ...prev, loading: true, error: null }));
+    try {
+      const res = await fetch(`/api/extension/status${rebuild ? '?rebuild=1' : ''}`);
+      const data = (await res.json()) as {
+        error?: string;
+        manifest?: {
+          name: string;
+          version: string;
+          description: string;
+          minimum_chrome_version?: string;
+          permissions: string[];
+          host_permissions: string[];
+        };
+        validation?: {
+          valid: boolean;
+          errors: string[];
+          warnings: string[];
+          fileCount: number;
+          totalBytes: number;
+        };
+        defaultWsUrl?: string;
+        privacyPolicyUrl?: string;
+        cwsConfigured?: boolean;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      const nextWs = data.defaultWsUrl || '';
+      setExtStatus({
+        loading: false,
+        error: null,
+        manifest: data.manifest ?? null,
+        validation: data.validation ?? null,
+        defaultWsUrl: nextWs,
+        privacyPolicyUrl: data.privacyPolicyUrl || '/api/extension/privacy',
+        cwsConfigured: Boolean(data.cwsConfigured),
+      });
+      setExtWsOverride((prev) => prev || nextWs);
+    } catch (err) {
+      setExtStatus((prev) => ({
+        ...prev,
+        loading: false,
+        error: err instanceof Error ? err.message : 'Unable to inspect extension bundle.',
+      }));
+    }
+  }
+
+  useEffect(() => {
+    if (activeModal === 'extension') {
+      void loadExtensionStatus(false);
+    }
+  }, [activeModal]);
+
+  const fallbackInviteUrl =
     typeof window !== 'undefined' && roomCode
       ? `${window.location.origin}${window.location.pathname}?room=${roomCode}`
       : '';
+  const [signedInviteUrl, setSignedInviteUrl] = useState('');
+
+  useEffect(() => {
+    if (activeModal !== 'invite' || !roomCode) {
+      setSignedInviteUrl('');
+      return;
+    }
+    let cancelled = false;
+    setSignedInviteUrl(fallbackInviteUrl);
+    if (onCreateInviteLink) {
+      void onCreateInviteLink().then((url) => {
+        if (!cancelled && url) setSignedInviteUrl(url);
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [activeModal, fallbackInviteUrl, onCreateInviteLink, roomCode]);
+
+  const inviteUrl = signedInviteUrl || fallbackInviteUrl;
 
   function copyInviteUrl() {
     if (!inviteUrl) return;
@@ -292,13 +415,13 @@ export function WatchPartyModals({
 
   function handleJoinSubmit(e: FormEvent) {
     e.preventDefault();
-    const extracted = extractRoomCodeFromInput(joinInput);
+    const extracted = extractInviteFromInput(joinInput);
     if (!extracted) {
       setJoinError('Enter a valid 6-character room code or invite link.');
       return;
     }
     setJoinError(null);
-    onJoinRoom(extracted);
+    onJoinRoom(extracted.roomCode, extracted.inviteToken);
     setJoinInput('');
     onClose();
   }
@@ -920,6 +1043,7 @@ export function WatchPartyModals({
                 { key: 'J / ←', action: 'Rewind 10 seconds' },
                 { key: 'L / →', action: 'Forward 10 seconds' },
                 { key: 'M', action: 'Mute or unmute video' },
+                { key: 'C', action: 'Toggle subtitles / captions' },
                 { key: 'F', action: 'Toggle fullscreen player' },
                 { key: 'T', action: 'Toggle theater mode' },
               ].map((row) => (
@@ -946,6 +1070,280 @@ export function WatchPartyModals({
               className="rounded-[12px] px-4 min-h-[40px] text-[13px] font-semibold text-white bg-[#3B82F6] hover:bg-[#2563EB] cursor-pointer"
             >
               Done
+            </button>
+          </div>
+        </ModalFrame>
+      )}
+
+      {/* Chrome Extension Packaging & Publish Modal */}
+      {activeModal === 'extension' && (
+        <ModalFrame
+          title="Chrome Extension & Web Store Publish"
+          subtitle="Validate, download a pre-configured Manifest V3 .zip bundle, or publish to the Chrome Web Store."
+          onClose={onClose}
+          maxWidth="max-w-2xl"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 p-1 rounded-[12px]" style={{ backgroundColor: 'var(--bg-canvas)' }}>
+            <div className="flex flex-1 gap-1.5">
+              {(
+                [
+                  { id: 'package', label: 'Package & Sideload (.zip)' },
+                  { id: 'cws', label: 'Chrome Web Store Publish' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setExtModeTab(tab.id)}
+                  className={`flex-1 rounded-[10px] px-3 py-2 text-[12px] font-semibold transition-colors cursor-pointer ${
+                    extModeTab === tab.id
+                      ? 'bg-[#141826] text-white border border-[#232A3D]'
+                      : 'text-[#9AA3B5] hover:text-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              disabled={extStatus.loading}
+              onClick={() => void loadExtensionStatus(true)}
+              className="inline-flex items-center gap-1.5 rounded-[10px] border border-[#232A3D] bg-[#141826] hover:border-[#3B82F6]/50 px-3 py-1.5 text-[12px] font-medium text-[#9AA3B5] hover:text-white cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${extStatus.loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+              Rebuild
+            </button>
+          </div>
+
+          {extStatus.error && (
+            <div className="rounded-[12px] border border-rose-500/40 bg-rose-500/10 p-3 text-[12px] text-rose-200">
+              {extStatus.error}
+            </div>
+          )}
+
+          {/* Bundle Validation Preflight Summary */}
+          <div className="wp-elevated p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Puzzle className="w-4 h-4 text-[#F59E0B]" aria-hidden="true" />
+                <span className="text-[14px] font-semibold">
+                  {extStatus.manifest?.name || 'Watch Together'}{' '}
+                  <span className="font-mono text-[12px] text-[#9AA3B5]">
+                    v{extStatus.manifest?.version || '1.0.0'}
+                  </span>
+                </span>
+              </div>
+
+              {extStatus.validation ? (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold border ${
+                    extStatus.validation.valid
+                      ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
+                      : 'border-rose-500/35 bg-rose-500/15 text-rose-300'
+                  }`}
+                >
+                  <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                  {extStatus.validation.valid ? 'MV3 Validated' : 'Validation Issues'}
+                </span>
+              ) : (
+                <span className="text-[11px] text-[#9AA3B5]">
+                  {extStatus.loading ? 'Inspecting bundle...' : 'Ready'}
+                </span>
+              )}
+            </div>
+
+            {extStatus.validation && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[12px]">
+                <div className="rounded-[10px] border border-[#232A3D] bg-[#0B0E17] px-2.5 py-2">
+                  <div className="text-[10px] uppercase tracking-wide text-[#9AA3B5]">Manifest</div>
+                  <div className="font-mono font-semibold text-white">MV3 · Chrome {extStatus.manifest?.minimum_chrome_version || '116'}+</div>
+                </div>
+                <div className="rounded-[10px] border border-[#232A3D] bg-[#0B0E17] px-2.5 py-2">
+                  <div className="text-[10px] uppercase tracking-wide text-[#9AA3B5]">Bundle Size</div>
+                  <div className="font-mono font-semibold text-white">
+                    {(extStatus.validation.totalBytes / 1024).toFixed(1)} KB
+                  </div>
+                </div>
+                <div className="rounded-[10px] border border-[#232A3D] bg-[#0B0E17] px-2.5 py-2">
+                  <div className="text-[10px] uppercase tracking-wide text-[#9AA3B5]">Files</div>
+                  <div className="font-mono font-semibold text-white">
+                    {extStatus.validation.fileCount} assets
+                  </div>
+                </div>
+                <div className="rounded-[10px] border border-[#232A3D] bg-[#0B0E17] px-2.5 py-2">
+                  <div className="text-[10px] uppercase tracking-wide text-[#9AA3B5]">Permissions</div>
+                  <div className="font-mono font-semibold text-white">
+                    {extStatus.manifest?.permissions.length ?? 5} scoped
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {extStatus.validation && extStatus.validation.errors.length > 0 && (
+              <ul className="space-y-1 text-[12px] text-rose-300 list-disc pl-4">
+                {extStatus.validation.errors.map((err) => (
+                  <li key={err}>{err}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          {extModeTab === 'package' ? (
+            <div className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="block text-[12px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  Baked-in Default Sync WebSocket Endpoint (<span className="font-mono">config.json</span>)
+                </label>
+                <input
+                  type="url"
+                  value={extWsOverride}
+                  onChange={(e) => setExtWsOverride(e.target.value)}
+                  placeholder="wss://your-domain.com/ws"
+                  className="w-full min-h-[40px] font-mono rounded-[12px] border px-3 text-[13px]"
+                  style={{
+                    backgroundColor: 'var(--bg-canvas)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+                <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  Automatically configures newly installed extensions to sync with this server by default.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-[#3B82F6]/35 bg-[#3B82F6]/10 p-3.5">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="text-[13px] font-semibold text-white">
+                    Download Publish-Ready Extension (.zip)
+                  </div>
+                  <div className="text-[12px] text-[#9AA3B5]">
+                    Includes Side Panel, Offscreen WebSocket engine, YouTube bridge, icons, and <span className="font-mono">config.json</span>.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={extDownloading || extStatus.loading}
+                  onClick={async () => {
+                    setExtDownloading(true);
+                    try {
+                      const targetWs = extWsOverride.trim() || extStatus.defaultWsUrl;
+                      const url = `/api/extension/package.zip${
+                        targetWs ? `?ws=${encodeURIComponent(targetWs)}` : ''
+                      }`;
+                      const res = await fetch(url);
+                      if (!res.ok) throw new Error(`Download failed (${res.status})`);
+                      const blob = await res.blob();
+                      const objUrl = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = objUrl;
+                      a.download = `watch-together-extension-v${extStatus.manifest?.version || '1.0.0'}.zip`;
+                      document.body.appendChild(a);
+                      a.click();
+                      a.remove();
+                      URL.revokeObjectURL(objUrl);
+                      onToast('Downloaded Chrome extension .zip bundle');
+                    } catch (err) {
+                      onToast(err instanceof Error ? err.message : 'Unable to download extension .zip');
+                    } finally {
+                      setExtDownloading(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-[12px] px-4 min-h-[40px] text-[13px] font-semibold text-white bg-[#3B82F6] hover:bg-[#2563EB] cursor-pointer disabled:opacity-50 shrink-0"
+                >
+                  <Download className="w-4 h-4" aria-hidden="true" />
+                  {extDownloading ? 'Packaging…' : 'Download .zip'}
+                </button>
+              </div>
+
+              <div className="wp-elevated p-3.5 space-y-2 text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+                <div className="font-semibold text-white">Load Unpacked in Chrome (Test Before Store Upload)</div>
+                <ol className="list-decimal pl-4 space-y-1">
+                  <li>Extract the downloaded <span className="font-mono text-white">.zip</span> file into a folder.</li>
+                  <li>Open <span className="font-mono text-white">chrome://extensions</span> and toggle <strong>Developer mode</strong> on.</li>
+                  <li>Click <strong>Load unpacked</strong> and select the extracted folder.</li>
+                </ol>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3.5">
+              <div className="wp-elevated p-3.5 space-y-2 text-[12px]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-white">Chrome Web Store Publishing Pipeline</span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-semibold border ${
+                      extStatus.cwsConfigured
+                        ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
+                        : 'border-amber-500/35 bg-amber-500/15 text-amber-300'
+                    }`}
+                  >
+                    {extStatus.cwsConfigured ? 'CWS API Credentials Set' : 'Manual Dashboard or CLI Setup'}
+                  </span>
+                </div>
+                <p style={{ color: 'var(--text-secondary)' }}>
+                  Run the automated Chrome Web Store uploader from your repo root once{' '}
+                  <span className="font-mono text-white">CWS_EXTENSION_ID</span>,{' '}
+                  <span className="font-mono text-white">CWS_CLIENT_ID</span>,{' '}
+                  <span className="font-mono text-white">CWS_CLIENT_SECRET</span>, and{' '}
+                  <span className="font-mono text-white">CWS_REFRESH_TOKEN</span> are configured, or upload the downloaded <span className="font-mono text-white">.zip</span> in the Developer Console.
+                </p>
+                <div className="flex items-center justify-between gap-2 rounded-[10px] border border-[#232A3D] bg-[#0B0E17] px-3 py-2 font-mono text-[12px] text-[#60A5FA]">
+                  <span className="inline-flex items-center gap-2 truncate">
+                    <Terminal className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    npm run extension:publish
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText('npm run extension:publish').catch(() => {});
+                      onToast('Copied publish command');
+                    }}
+                    className="text-[#9AA3B5] hover:text-white cursor-pointer shrink-0"
+                    aria-label="Copy publish command"
+                  >
+                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="wp-elevated p-3.5 space-y-2 text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-white">Hosted Privacy Policy URL</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const privacyFull =
+                        typeof window !== 'undefined'
+                          ? `${window.location.origin}${extStatus.privacyPolicyUrl}`
+                          : extStatus.privacyPolicyUrl;
+                      navigator.clipboard?.writeText(privacyFull).catch(() => {});
+                      onToast('Copied privacy policy URL');
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#60A5FA] hover:underline cursor-pointer"
+                  >
+                    <Copy className="w-3 h-3" aria-hidden="true" />
+                    Copy URL
+                  </button>
+                </div>
+                <div className="font-mono text-[11px] text-white truncate">
+                  {typeof window !== 'undefined'
+                    ? `${window.location.origin}${extStatus.privacyPolicyUrl}`
+                    : extStatus.privacyPolicyUrl}
+                </div>
+                <div className="text-[11px]">
+                  Permissions declared: <span className="font-mono text-white">{(extStatus.manifest?.permissions ?? ['activeTab', 'storage', 'sidePanel', 'offscreen', 'scripting']).join(', ')}</span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="flex justify-end pt-1">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-[12px] px-4 min-h-[40px] text-[13px] font-semibold text-white bg-[#1B2133] hover:bg-[#232A3D] border border-[#232A3D] cursor-pointer"
+            >
+              Close
             </button>
           </div>
         </ModalFrame>
@@ -1074,11 +1472,12 @@ export function WatchPartyModals({
                         <span className="text-[13px] font-medium truncate">{m.name}</span>
                         <button
                           type="button"
+                          disabled={!isHost}
                           onClick={() => {
                             onTransferHost(m.id);
                             onClose();
                           }}
-                          className="inline-flex items-center gap-1 rounded-[8px] px-2.5 py-1 text-[12px] font-semibold bg-[#1B2133] hover:bg-[#3B82F6] text-white transition-colors cursor-pointer"
+                          className="inline-flex items-center gap-1 rounded-[8px] px-2.5 py-1 text-[12px] font-semibold bg-[#1B2133] hover:bg-[#3B82F6] text-white transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                         >
                           <Crown className="w-3 h-3 text-amber-400" aria-hidden="true" />
                           Make Host
@@ -1101,8 +1500,9 @@ export function WatchPartyModals({
               </div>
               <button
                 type="button"
+                disabled={!isHost}
                 onClick={onRequestEndRoom}
-                className="inline-flex items-center gap-1.5 rounded-[10px] px-3 py-2 text-[12px] font-semibold bg-[#EF4444] hover:bg-rose-600 text-white cursor-pointer shrink-0"
+                className="inline-flex items-center gap-1.5 rounded-[10px] px-3 py-2 text-[12px] font-semibold bg-[#EF4444] hover:bg-rose-600 text-white cursor-pointer shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                 End Room

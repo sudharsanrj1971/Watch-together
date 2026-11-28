@@ -12,6 +12,7 @@ import {
   LogOut,
   Menu,
   Plus,
+  Puzzle,
   Settings,
   Shield,
   User,
@@ -46,6 +47,7 @@ interface TopBarProps {
   onOpenCreateRoom: () => void;
   onOpenJoinRoom: () => void;
   onOpenSettings: () => void;
+  onOpenExtension: () => void;
   onOpenRoomManagement: () => void;
   onLeaveRoom: () => void;
 }
@@ -71,6 +73,7 @@ export function TopBar({
   onOpenCreateRoom,
   onOpenJoinRoom,
   onOpenSettings,
+  onOpenExtension,
   onOpenRoomManagement,
   onLeaveRoom,
 }: TopBarProps) {
@@ -479,6 +482,19 @@ export function TopBar({
                 >
                   <LogIn className="w-4 h-4 text-[#8B5CF6]" aria-hidden="true" />
                   Join by Code / Link
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowUserMenu(false);
+                    onOpenExtension();
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-[10px] text-[13px] hover:bg-[#1B2133] transition-colors cursor-pointer text-left"
+                >
+                  <Puzzle className="w-4 h-4 text-[#F59E0B]" aria-hidden="true" />
+                  Chrome Extension
                 </button>
 
                 {isHost && (

@@ -1,5 +1,9 @@
 import crypto from 'node:crypto';
-import { generateStudySummary, type GeneratedStudySummary } from './ai.js';
+import {
+  generateStudySummary,
+  isGeminiSummaryConfigured,
+  type GeneratedStudySummary,
+} from './ai.js';
 import { issueSessionToken, verifyInviteToken, verifySessionToken } from './auth.js';
 import { logEvent } from './logger.js';
 import type { MetricsCollector } from './metrics.js';
@@ -1801,6 +1805,18 @@ export class RoomManager {
       return;
     }
 
+    if (!isGeminiSummaryConfigured()) {
+      logEvent('warn', 'ai_summary_unavailable', {
+        roomCode: room.code,
+        reason: 'GEMINI_API_KEY is not configured on the sync server.',
+      });
+      this.sendTo(transport, 'ERROR', 'error', {
+        code: 'AI_ERROR',
+        message: 'GEMINI_API_KEY is not configured on the sync server.',
+      });
+      return;
+    }
+
     const now = Date.now();
     room.aiRequestTimestamps = room.aiRequestTimestamps.filter(
       (ts) => now - ts < AI_RATE_WINDOW_MS
@@ -1833,8 +1849,9 @@ export class RoomManager {
       this.emitRoomEvent(room, 'SUMMARY_READY', 'summary_ready', { summary });
       logEvent('info', 'ai_summary_generated', { roomCode: room.code });
     } catch (err) {
+      room.aiRequestTimestamps.pop();
       const message = err instanceof Error ? err.message : 'Failed to generate party recap.';
-      logEvent('error', 'ai_summary_failed', { roomCode: room.code, error: message });
+      logEvent('warn', 'ai_summary_failed', { roomCode: room.code, error: message });
       this.emitRoomEvent(room, 'SUMMARY_LOADING', 'summary_loading', { loading: false });
       this.sendTo(transport, 'ERROR', 'error', { code: 'AI_ERROR', message });
     }
@@ -1996,8 +2013,9 @@ export class RoomManager {
       {
         maxCapacity: room.settings.maxCapacity,
         locked: room.settings.locked,
-        waitingRoomEnabled: bypassWaitlist ? false : room.settings.waitingRoomEnabled,
-      }
+        waitingRoomEnabled: room.settings.waitingRoomEnabled,
+      },
+      { bypassWaitlist }
     );
 
     if (admission.outcome === 'ROOM_LOCKED' && !existingMember) {

@@ -80,7 +80,8 @@ export class MongoPersistenceStore {
       this.client = new MongoClient(mongoUri, {
         maxPoolSize: 20,
         minPoolSize: 2,
-        serverSelectionTimeoutMS: 3000,
+        serverSelectionTimeoutMS: 1500,
+        connectTimeoutMS: 1500,
       });
       await this.client.connect();
       this.db = this.client.db(dbName);
@@ -111,11 +112,12 @@ export class MongoPersistenceStore {
       });
       return 'mongodb';
     } catch (err) {
-      logEvent('warn', 'mongo_connect_failed_using_memory_fallback', {
-        error: err instanceof Error ? err.message : String(err),
-      });
       await this.closeClientOnly();
       this.mode = 'memory';
+      logEvent('info', 'mongo_persistence_fallback', {
+        mode: 'memory',
+        reason: err instanceof Error ? err.message : String(err),
+      });
       return 'memory';
     }
   }

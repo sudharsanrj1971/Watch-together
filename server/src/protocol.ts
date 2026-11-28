@@ -486,7 +486,15 @@ export function createOriginChecker(allowSameHostOrigin = true) {
 
     for (const host of candidateHosts) {
       if (parsed.host === host) return true;
-      if (isLoopbackHostname(parsed.hostname) && isLoopbackHostname(getHostnameFromHostHeader(host))) {
+      const candidateHostname = getHostnameFromHostHeader(host).toLowerCase();
+      if (
+        parsed.hostname.toLowerCase() === candidateHostname &&
+        (host === `${candidateHostname}:443` && parsed.protocol === 'https:' ||
+          host === `${candidateHostname}:80` && parsed.protocol === 'http:')
+      ) {
+        return true;
+      }
+      if (isLoopbackHostname(parsed.hostname) && isLoopbackHostname(candidateHostname)) {
         return true;
       }
     }

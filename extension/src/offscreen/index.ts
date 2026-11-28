@@ -1,5 +1,5 @@
 import { ClockSyncManager } from '../shared/clock.ts';
-import { sanitizeWsUrl } from '../shared/sanitize.ts';
+import { isSafeHttpUrl, sanitizeWsUrl } from '../shared/sanitize.ts';
 import {
   computeExpectedPositionSec,
   createActionId,
@@ -137,7 +137,7 @@ function canSelfControl(): boolean {
   if (!snap) return false;
   if (snap.settings.controlMode === 'everyone') return true;
   const self = snap.members.find((m) => m.id === snap.selfId);
-  return Boolean(self?.isHost);
+  return Boolean(self?.isHost || self?.role === 'moderator');
 }
 
 function runClockBurst(rounds: number, spacingMs = 45): void {
@@ -604,12 +604,60 @@ function handleServerMessage(msg: ServerWireMessage): void {
       break;
     }
 
+    case 'waiting_room_enter': {
+      lastError =
+        msg.reason === 'room_full'
+          ? `Room #${msg.roomCode} is full — waiting in queue (#${msg.position}).`
+          : `Waiting for host to admit you to #${msg.roomCode} (#${msg.position}).`;
+      phase = 'waiting';
+      pushStatusToSidePanel();
+      break;
+    }
+
+    case 'waiting_room_rejected': {
+      userInitiatedDisconnect = true;
+      activeRoomCode = null;
+      sessionToken = null;
+      snapshot = null;
+      lastError = msg.message;
+      stopTimers();
+      closeSocketSafely(ws);
+      ws = null;
+      phase = 'disconnected';
+      pushStatusToSidePanel();
+      break;
+    }
+
+    case 'room_ended': {
+      userInitiatedDisconnect = true;
+      activeRoomCode = null;
+      sessionToken = null;
+      snapshot = null;
+      summaryLoading = false;
+      typingMap.clear();
+      lastError = msg.message;
+      stopTimers();
+      closeSocketSafely(ws);
+      ws = null;
+      phase = 'disconnected';
+      pushStatusToSidePanel();
+      break;
+    }
+
     case 'error': {
       summaryLoading = false;
       lastError = msg.message;
-      if ((msg.code === 'ROOM_NOT_FOUND' || msg.code === 'ROOM_FULL') && !snapshot) {
+      const fatalRemoved = msg.code === 'REMOVED';
+      const fatalJoinError =
+        (msg.code === 'ROOM_NOT_FOUND' || msg.code === 'ROOM_FULL' || msg.code === 'ROOM_LOCKED') &&
+        !snapshot;
+      if (fatalRemoved || fatalJoinError) {
+        userInitiatedDisconnect = true;
         activeRoomCode = null;
         sessionToken = null;
+        if (fatalRemoved) {
+          snapshot = null;
+        }
         stopTimers();
         closeSocketSafely(ws);
         ws = null;
@@ -672,12 +720,16 @@ function openWebSocket(roomCode?: string): void {
     runClockBurst(8, 40);
 
     // Join or resume room immediately
+    const safeVideoUrl =
+      videoInfo?.url && isSafeHttpUrl(videoInfo.url)
+        ? videoInfo.url.slice(0, 2048)
+        : undefined;
     sendWs({
       type: 'join',
       roomCode: roomCode || undefined,
       name: displayName,
       sessionToken: sessionToken || undefined,
-      videoUrl: videoInfo?.url,
+      videoUrl: safeVideoUrl,
       videoId: videoInfo?.videoId,
       videoTitle: videoInfo?.title,
       durationSec: videoInfo?.durationSec,
@@ -726,12 +778,13 @@ function handleContentMessage(msg: ContentToEngineMessage): void {
       canSelfControl() &&
       msg.videoInfo.found &&
       msg.videoInfo.url &&
+      isSafeHttpUrl(msg.videoInfo.url) &&
       msg.videoInfo.url !== prevUrl &&
       msg.videoInfo.url !== snapshot.state.videoUrl
     ) {
       sendWs({
         type: 'update_video',
-        videoUrl: msg.videoInfo.url,
+        videoUrl: msg.videoInfo.url.slice(0, 2048),
         videoId: msg.videoInfo.videoId,
         videoTitle: msg.videoInfo.title,
         durationSec: msg.videoInfo.durationSec,

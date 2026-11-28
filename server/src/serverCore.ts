@@ -1,9 +1,19 @@
+import fs from 'node:fs';
 import type http from 'node:http';
-import type { Express } from 'express';
+import path from 'node:path';
+import type { Express, Request } from 'express';
 import express from 'express';
 import { Server as SocketIOServer, type Socket } from 'socket.io';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import { issueInviteToken } from './auth.js';
+import {
+  buildExtensionDist,
+  getChromeWebStoreConfigStatus,
+  normalizeExtensionWsUrl,
+  packageExtensionZip,
+  resolveExtensionDirs,
+  validateExtensionBundle,
+} from './extensionPublisher.js';
 import { logEvent } from './logger.js';
 import { MetricsCollector } from './metrics.js';
 import { ClientMessageSchema, createOriginChecker } from './protocol.js';
@@ -496,6 +506,100 @@ export function attachStudySyncBackend(
       return;
     }
     res.json({ summary });
+  });
+
+  let pendingExtensionBuild: Promise<void> | null = null;
+
+  function resolveRequestExtensionWsUrl(req: Request): string {
+    const explicit = typeof req.query.ws === 'string' ? req.query.ws.trim() : '';
+    if (explicit) {
+      return normalizeExtensionWsUrl(explicit);
+    }
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const host = String(req.headers['x-forwarded-host'] || req.get('host') || 'localhost:3000')
+      .split(',')[0]
+      .trim();
+    const wsProto = forwardedProto === 'https' ? 'wss' : 'ws';
+    return normalizeExtensionWsUrl(`${wsProto}://${host}/ws`);
+  }
+
+  async function ensureBuiltExtension(rebuild = false, defaultServerUrl?: string) {
+    const dirs = resolveExtensionDirs();
+    const manifestExists = fs.existsSync(path.join(dirs.distDir, 'manifest.json'));
+    if (rebuild || !manifestExists) {
+      if (!pendingExtensionBuild) {
+        pendingExtensionBuild = buildExtensionDist({ defaultServerUrl })
+          .then(() => undefined)
+          .finally(() => {
+            pendingExtensionBuild = null;
+          });
+      }
+      await pendingExtensionBuild;
+    }
+    return validateExtensionBundle(dirs.distDir);
+  }
+
+  app.get('/api/extension/status', async (req, res) => {
+    try {
+      const rebuild = req.query.rebuild === '1' || req.query.rebuild === 'true';
+      const defaultWsUrl = resolveRequestExtensionWsUrl(req);
+      const validation = await ensureBuiltExtension(rebuild, defaultWsUrl);
+      const cws = getChromeWebStoreConfigStatus();
+      res.json({
+        manifest: validation.manifest,
+        validation: {
+          valid: validation.valid,
+          errors: validation.errors,
+          warnings: validation.warnings,
+          fileCount: validation.files.length,
+          totalBytes: validation.totalBytes,
+          files: validation.files,
+        },
+        defaultWsUrl,
+        downloadUrl: '/api/extension/package.zip',
+        privacyPolicyUrl: '/api/extension/privacy',
+        cwsConfigured: cws.configured,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to inspect extension bundle.',
+      });
+    }
+  });
+
+  app.get('/api/extension/package.zip', async (req, res) => {
+    try {
+      const rebuild = req.query.rebuild === '1' || req.query.rebuild === 'true';
+      const defaultServerUrl = resolveRequestExtensionWsUrl(req);
+      await ensureBuiltExtension(rebuild, defaultServerUrl);
+      const artifact = await packageExtensionZip({
+        defaultServerUrl,
+        rebuild: false,
+        writeToDisk: false,
+      });
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="${artifact.fileName}"`);
+      res.setHeader('X-Content-SHA256', artifact.sha256);
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(artifact.zipBuffer);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to package Chrome extension.',
+      });
+    }
+  });
+
+  app.get('/api/extension/privacy', (_req, res) => {
+    const { rootDir } = resolveExtensionDirs();
+    const privacyPath = path.join(rootDir, 'PRIVACY.md');
+    if (!fs.existsSync(privacyPath)) {
+      res.status(404).type('text/plain').send('Privacy policy not found.');
+      return;
+    }
+    res.type('text/markdown; charset=utf-8').send(fs.readFileSync(privacyPath, 'utf8'));
   });
 
   const heartbeatTimer = setInterval(() => {

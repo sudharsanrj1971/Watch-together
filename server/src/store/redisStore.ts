@@ -30,6 +30,7 @@ export interface RoomCoordinationMeta {
 // ARGV[2] = memberId
 // ARGV[3] = defaultMaxCapacity
 // ARGV[4] = nowMs
+// ARGV[5] = bypassWaitlist ('1' | '0')
 const ADMIT_LUA_SCRIPT = `
 local metaKey = KEYS[1]
 local membersKey = KEYS[2]
@@ -38,10 +39,11 @@ local sessionKey = ARGV[1]
 local memberId = ARGV[2]
 local defaultMaxCap = tonumber(ARGV[3]) or 100
 local nowMs = ARGV[4]
+local bypassWaitlist = ARGV[5] == '1'
 
 local maxCap = tonumber(redis.call('HGET', metaKey, 'maxCapacity')) or defaultMaxCap
 local locked = redis.call('HGET', metaKey, 'locked') == '1'
-local waitingEnabled = redis.call('HGET', metaKey, 'waitingRoomEnabled') == '1'
+local waitingEnabled = (not bypassWaitlist) and (redis.call('HGET', metaKey, 'waitingRoomEnabled') == '1')
 
 local existingMember = redis.call('HGET', membersKey, sessionKey)
 if existingMember then
@@ -130,20 +132,27 @@ export class RedisCoordinator {
         maxRetriesPerRequest: 2,
         enableReadyCheck: true,
         lazyConnect: true,
-        connectTimeout: 3000,
+        connectTimeout: 1500,
+        retryStrategy: (times: number) => (this.mode === 'redis' ? Math.min(times * 200, 2000) : null),
       };
       this.cmdClient = new Redis(redisUrl, opts);
       this.pubClient = new Redis(redisUrl, opts);
       this.subClient = this.pubClient.duplicate();
 
       this.cmdClient.on('error', (err) => {
-        logEvent('warn', 'redis_cmd_error', { error: err.message });
+        if (this.mode === 'redis') {
+          logEvent('warn', 'redis_cmd_error', { error: err.message });
+        }
       });
       this.pubClient.on('error', (err) => {
-        logEvent('warn', 'redis_pub_error', { error: err.message });
+        if (this.mode === 'redis') {
+          logEvent('warn', 'redis_pub_error', { error: err.message });
+        }
       });
       this.subClient.on('error', (err) => {
-        logEvent('warn', 'redis_sub_error', { error: err.message });
+        if (this.mode === 'redis') {
+          logEvent('warn', 'redis_sub_error', { error: err.message });
+        }
       });
 
       await Promise.all([
@@ -166,11 +175,12 @@ export class RedisCoordinator {
       });
       return 'redis';
     } catch (err) {
-      logEvent('warn', 'redis_connect_failed_using_memory_fallback', {
-        error: err instanceof Error ? err.message : String(err),
-      });
       await this.closeClientsOnly();
       this.mode = 'memory';
+      logEvent('info', 'redis_coordinator_fallback', {
+        mode: 'memory',
+        reason: err instanceof Error ? err.message : String(err),
+      });
       return 'memory';
     }
   }
@@ -230,9 +240,11 @@ export class RedisCoordinator {
     roomCode: string,
     sessionKey: string,
     memberId: string,
-    meta: RoomCoordinationMeta
+    meta: RoomCoordinationMeta,
+    options?: { bypassWaitlist?: boolean }
   ): Promise<AdmissionResult> {
     const code = roomCode.toUpperCase();
+    const bypassWaitlist = Boolean(options?.bypassWaitlist);
 
     if (this.mode === 'redis' && this.cmdClient && this.admitSha) {
       try {
@@ -246,7 +258,8 @@ export class RedisCoordinator {
           sessionKey,
           memberId,
           String(meta.maxCapacity),
-          String(Date.now())
+          String(Date.now()),
+          bypassWaitlist ? '1' : '0'
         )) as [AdmissionOutcome, number, number, number];
         return {
           outcome: res[0],
@@ -263,8 +276,9 @@ export class RedisCoordinator {
     }
 
     // Atomic in-memory JS path
-    const storedMeta = this.memMeta.get(code) ?? meta;
+    const storedMeta = this.memMeta.get(code) ?? { ...meta };
     this.memMeta.set(code, storedMeta);
+    const effectiveWaitingEnabled = !bypassWaitlist && storedMeta.waitingRoomEnabled;
     let members = this.memMembers.get(code);
     if (!members) {
       members = new Map();
@@ -296,7 +310,7 @@ export class RedisCoordinator {
     }
 
     if (members.size >= storedMeta.maxCapacity) {
-      if (storedMeta.waitingRoomEnabled) {
+      if (effectiveWaitingEnabled) {
         waiting.set(sessionKey, Date.now());
         return {
           outcome: 'WAITLISTED',
@@ -313,7 +327,7 @@ export class RedisCoordinator {
       };
     }
 
-    if (storedMeta.waitingRoomEnabled) {
+    if (effectiveWaitingEnabled) {
       waiting.set(sessionKey, Date.now());
       return {
         outcome: 'WAITLISTED',

@@ -144,7 +144,11 @@ export default function App() {
   const youtubeBridgeRef = useRef<ExternalPlayerBridge | null>(null);
   const sourceInputRef = useRef<HTMLInputElement | null>(null);
   const autoJoinedRef = useRef(false);
-  const prevChatLenRef = useRef(0);
+  const prevUnreadRoomCodeRef = useRef<string | null>(null);
+  const prevLastChatIdRef = useRef<string | null>(null);
+  const prevRoomVideoUrlRef = useRef('');
+  const localFileUrlRef = useRef<string | null>(null);
+  localFileUrlRef.current = localFileUrl;
 
   const [activeRoomVideoUrl, setActiveRoomVideoUrl] = useState('');
   const effectiveVideoUrl = localFileUrl || activeRoomVideoUrl;
@@ -162,7 +166,9 @@ export default function App() {
   const snapshot = sync.snapshot;
   const selfMember = snapshot?.members.find((m) => m.id === snapshot.selfId);
   const isHost = Boolean(selfMember?.isHost);
-  const canControl = Boolean(snapshot && (snapshot.settings.controlMode === 'everyone' || isHost));
+  const canControl = Boolean(
+    snapshot && (snapshot.settings.controlMode === 'everyone' || isHost || selfMember?.role === 'moderator')
+  );
 
   const hangout = useWebRTCHangout({
     roomCode: snapshot?.roomCode ?? null,
@@ -219,6 +225,7 @@ export default function App() {
       statusText,
       videoTitle: 'Movie Night · Big Buck Bunny',
       videoUrl: roomParam ? undefined : DEFAULT_BIG_BUCK_BUNNY_URL,
+      defaultSpeed: roomParam ? undefined : settings.defaultSpeed,
     });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -227,9 +234,11 @@ export default function App() {
     const url = sync.snapshot?.state.videoUrl ?? '';
     const title = sync.snapshot?.state.videoTitle ?? '';
     const dur = sync.snapshot?.state.durationSec ?? 0;
+    const prevUrl = prevRoomVideoUrlRef.current;
+    prevRoomVideoUrlRef.current = url;
     setActiveRoomVideoUrl(url);
-    if (url && localFileUrl) {
-      URL.revokeObjectURL(localFileUrl);
+    if (url && url !== prevUrl && localFileUrlRef.current) {
+      URL.revokeObjectURL(localFileUrlRef.current);
       setLocalFileUrl(null);
     }
     if (dur > 0) {
@@ -255,7 +264,7 @@ export default function App() {
         return next;
       });
     }
-  }, [sync.snapshot?.state.videoUrl, sync.snapshot?.state.videoTitle, sync.snapshot?.state.durationSec, sync.snapshot?.state.videoId, localFileUrl]);
+  }, [sync.snapshot?.state.videoUrl, sync.snapshot?.state.videoTitle, sync.snapshot?.state.durationSec, sync.snapshot?.state.videoId]);
 
   // Persist URL query param & My Rooms history
   useEffect(() => {
@@ -279,15 +288,37 @@ export default function App() {
     });
   }, [sync.snapshot?.roomCode, sync.snapshot?.settings.roomName, sync.snapshot?.party?.category, sync.snapshot?.settings.category]);
 
-  // Track unread chat messages when chat tab isn't focused
+  // Track unread chat messages when chat tab isn't focused (ignoring initial join history & older pagination)
   useEffect(() => {
+    const roomCode = sync.snapshot?.roomCode ?? null;
     const messages = sync.snapshot?.chat ?? [];
-    const delta = messages.length - prevChatLenRef.current;
-    prevChatLenRef.current = messages.length;
-    if (delta > 0 && (sidebarTab !== 'chat' || sidebarCollapsed)) {
-      setUnreadChatCount((c) => c + delta);
+    const latestId = messages.length > 0 ? messages[messages.length - 1].id : null;
+
+    if (roomCode !== prevUnreadRoomCodeRef.current) {
+      prevUnreadRoomCodeRef.current = roomCode;
+      prevLastChatIdRef.current = latestId;
+      setUnreadChatCount(0);
+      return;
     }
-  }, [sidebarCollapsed, sidebarTab, sync.snapshot?.chat]);
+
+    if (!latestId || latestId === prevLastChatIdRef.current) {
+      return;
+    }
+
+    const prevIdx = prevLastChatIdRef.current
+      ? messages.findIndex((m) => m.id === prevLastChatIdRef.current)
+      : -1;
+    const newlyArrived = prevIdx >= 0 ? messages.slice(prevIdx + 1) : messages;
+    prevLastChatIdRef.current = latestId;
+
+    if ((sidebarTab !== 'chat' || sidebarCollapsed) && newlyArrived.length > 0) {
+      const selfId = sync.snapshot?.selfId;
+      const incomingCount = newlyArrived.filter((m) => m.authorId !== selfId).length;
+      if (incomingCount > 0) {
+        setUnreadChatCount((c) => c + incomingCount);
+      }
+    }
+  }, [sidebarCollapsed, sidebarTab, sync.snapshot?.roomCode, sync.snapshot?.selfId, sync.snapshot?.chat]);
 
   useEffect(() => {
     if (sidebarTab === 'chat' && !sidebarCollapsed) {
@@ -334,9 +365,9 @@ export default function App() {
 
   useEffect(() => {
     return () => {
-      if (localFileUrl) URL.revokeObjectURL(localFileUrl);
+      if (localFileUrlRef.current) URL.revokeObjectURL(localFileUrlRef.current);
     };
-  }, [localFileUrl]);
+  }, []);
 
   async function handleCopyInviteLink() {
     if (!snapshot) return;
@@ -352,6 +383,20 @@ export default function App() {
     sync.updateQueueSettings({ repeatMode: next });
   }
 
+  function handleTogglePlayPause() {
+    if (snapshot) {
+      sync.togglePlayPause();
+      return;
+    }
+    const v = videoRef.current;
+    if (!v) return;
+    if (v.paused || v.ended) {
+      void v.play().catch(() => {});
+    } else {
+      v.pause();
+    }
+  }
+
   function handleVideoEnded() {
     if (!snapshot || !canControl) return;
     const q = snapshot.queue ?? [];
@@ -360,11 +405,11 @@ export default function App() {
     const shuffle = Boolean(snapshot.settings.shuffle);
 
     if (repeat === 'one' || loopPlayback) {
-      sync.seekRoom(0);
+      sync.restartRoom();
       return;
     }
     if (q.length <= 1) {
-      if (repeat === 'all') sync.seekRoom(0);
+      if (repeat === 'all') sync.restartRoom();
       return;
     }
     if (shuffle) {
@@ -436,6 +481,7 @@ export default function App() {
         onOpenCreateRoom={() => setActiveModal('create')}
         onOpenJoinRoom={() => setActiveModal('join')}
         onOpenSettings={() => setActiveModal('settings')}
+        onOpenExtension={() => setActiveModal('extension')}
         onOpenRoomManagement={() => setActiveModal('manage')}
         onLeaveRoom={() => {
           hangout.stopHardware();
@@ -540,6 +586,7 @@ export default function App() {
                   statusText,
                   videoTitle: 'Movie Night · Big Buck Bunny',
                   videoUrl: DEFAULT_BIG_BUCK_BUNNY_URL,
+                  defaultSpeed: settings.defaultSpeed,
                 })
               }
               className="inline-flex items-center gap-1.5 rounded-[10px] px-3 py-1.5 text-[12px] font-semibold text-white bg-[#3B82F6] hover:bg-[#2563EB] cursor-pointer"
@@ -578,6 +625,8 @@ export default function App() {
             localFileUrl={localFileUrl}
             theaterMode={theaterMode}
             defaultVolume={settings.defaultVolume}
+            speakerDeviceId={settings.speakerDeviceId}
+            shortcutsEnabled={!activeModal && !destructiveConfirm && activeNav === 'home'}
             reactionSfxEnabled={settings.soundAlerts}
             loopPlayback={loopPlayback}
             floatingReactions={sync.floatingReactions}
@@ -586,7 +635,7 @@ export default function App() {
             videoRef={videoRef}
             youtubeBridgeRef={youtubeBridgeRef}
             serverNow={sync.serverNow}
-            onTogglePlayPause={sync.togglePlayPause}
+            onTogglePlayPause={handleTogglePlayPause}
             onSeek={sync.seekRoom}
             onDragSeekStart={sync.beginTimelineDrag}
             onDragSeekMove={sync.updateTimelineDrag}
@@ -797,6 +846,8 @@ export default function App() {
             loadingOlderChat={sync.loadingOlderChat}
             typingUsers={settings.hideActivityStatus ? [] : sync.typingUsers}
             unreadChatCount={unreadChatCount}
+            joinLeaveAlerts={settings.joinLeaveAlerts}
+            speakerDeviceId={settings.speakerDeviceId}
             party={party}
             voiceJoined={hangout.voiceJoined}
             voiceMuted={hangout.voiceMuted}
@@ -884,6 +935,7 @@ export default function App() {
             statusText,
             videoTitle: item.title,
             videoUrl: item.videoUrl,
+            defaultSpeed: settings.defaultSpeed,
           });
           sync.showToast(`Started party: ${item.title}`);
         }}
@@ -977,14 +1029,17 @@ export default function App() {
             statusText,
             videoTitle: 'Movie Night · Big Buck Bunny',
             videoUrl: DEFAULT_BIG_BUCK_BUNNY_URL,
+            defaultSpeed: settings.defaultSpeed,
           });
           sync.showToast(`Created "${opts.roomName}" (${opts.maxCapacity} max)`);
         }}
-        onJoinRoom={(code) => {
+        onCreateInviteLink={sync.createSignedInviteLink}
+        onJoinRoom={(code, inviteToken) => {
           hangout.stopHardware();
           sync.joinOrCreate({
             name: userName.trim() || 'Arjun',
             roomCode: code,
+            inviteToken,
             serverUrl: getDefaultWsUrl(),
             avatarAccent,
             statusText,

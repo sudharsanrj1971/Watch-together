@@ -24,6 +24,16 @@ function buildContentAndCopyManifest() {
         target: 'chrome116',
         outfile: path.join(distDir, 'content.js'),
       });
+
+      const defaultServerUrl =
+        process.env.VITE_EXTENSION_WS_URL ||
+        process.env.EXTENSION_WS_URL ||
+        'ws://localhost:3000/ws';
+      fs.writeFileSync(
+        path.join(distDir, 'config.json'),
+        JSON.stringify({ defaultServerUrl }, null, 2) + '\n',
+        'utf8'
+      );
     },
   };
 }

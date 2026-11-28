@@ -3,6 +3,7 @@ import type { ControlMode, RoomSettings, UserPreferences } from '../../shared/ty
 interface SettingsPanelProps {
   settings: RoomSettings;
   isHost: boolean;
+  canModerate?: boolean;
   prefs: UserPreferences;
   onUpdateRoomSettings: (update: { controlMode?: ControlMode; waitForEveryone?: boolean }) => void;
   onUpdatePrefs: (prefs: UserPreferences) => void;
@@ -11,6 +12,7 @@ interface SettingsPanelProps {
 export function SettingsPanel({
   settings,
   isHost,
+  canModerate = isHost,
   prefs,
   onUpdateRoomSettings,
   onUpdatePrefs,
@@ -20,13 +22,13 @@ export function SettingsPanel({
       <section className="rounded-lg border border-slate-800 bg-slate-900/70 p-3 space-y-3">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-semibold text-slate-100">Playback Control Mode</h3>
-          {!isHost && <span className="text-[11px] text-slate-400">Host only</span>}
+          {!canModerate && <span className="text-[11px] text-slate-400">Host / Mod only</span>}
         </div>
 
         <div className="grid grid-cols-2 gap-1.5 bg-slate-950 p-1 rounded-md border border-slate-800">
           <button
             type="button"
-            disabled={!isHost}
+            disabled={!canModerate}
             onClick={() => onUpdateRoomSettings({ controlMode: 'everyone' })}
             className={`rounded px-2 py-1.5 text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed ${
               settings.controlMode === 'everyone'
@@ -38,7 +40,7 @@ export function SettingsPanel({
           </button>
           <button
             type="button"
-            disabled={!isHost}
+            disabled={!canModerate}
             onClick={() => onUpdateRoomSettings({ controlMode: 'host-only' })}
             className={`rounded px-2 py-1.5 text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed ${
               settings.controlMode === 'host-only'
@@ -59,7 +61,7 @@ export function SettingsPanel({
           </div>
           <input
             type="checkbox"
-            disabled={!isHost}
+            disabled={!canModerate}
             checked={settings.waitForEveryone}
             onChange={(e) => onUpdateRoomSettings({ waitForEveryone: e.target.checked })}
             className="h-4 w-4 accent-sky-500 rounded cursor-pointer disabled:cursor-not-allowed"
@@ -85,8 +87,16 @@ export function SettingsPanel({
           />
         </label>
 
-        <div className="text-[11px] text-slate-400 pt-1 border-t border-slate-800">
-          Sync Server: <span className="font-mono text-slate-300">{prefs.serverUrl}</span>
+        <div className="text-[11px] text-slate-400 pt-1 border-t border-slate-800 space-y-1">
+          <div>
+            Sync Server: <span className="font-mono text-slate-300">{prefs.serverUrl}</span>
+          </div>
+          <div>
+            Extension Version:{' '}
+            <span className="font-mono text-slate-300">
+              v{typeof chrome !== 'undefined' && chrome.runtime?.getManifest ? chrome.runtime.getManifest().version : '1.0.0'}
+            </span>
+          </div>
         </div>
       </section>
     </div>

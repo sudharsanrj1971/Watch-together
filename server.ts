@@ -21,9 +21,17 @@ async function start() {
     allowSameHostOrigin: true,
   });
 
+  let vite: Awaited<ReturnType<typeof createViteServer>> | null = null;
+
   if (!isProd) {
-    const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false },
+    vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        ws: {
+          server,
+          path: '/__vite_hmr',
+        },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -31,9 +39,19 @@ async function start() {
     const distDir = path.resolve(import.meta.dirname, 'dist');
     if (fs.existsSync(distDir)) {
       app.use(express.static(distDir));
-      app.get('*', (_req, res) => {
+      app.get('*', (req, res, next) => {
+        if (
+          req.path.startsWith('/api/') ||
+          req.path === '/ws' ||
+          req.path.startsWith('/socket.io')
+        ) {
+          next();
+          return;
+        }
         res.sendFile(path.join(distDir, 'index.html'));
       });
+    } else {
+      logEvent('error', 'missing_production_dist', { distDir });
     }
   }
 
@@ -47,6 +65,7 @@ async function start() {
 
   const shutdown = () => {
     cleanup();
+    void vite?.close().catch(() => {});
     server.close(() => process.exit(0));
   };
 

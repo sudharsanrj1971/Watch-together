@@ -223,6 +223,17 @@ export function useWebRTCHangout({
   }, [closePeer, createPeerConnection, members, selfId, voiceJoined, voiceMode]);
 
   useEffect(() => {
+    if (!isSelfMutedByHost) return;
+    setVoiceMuted(true);
+    setIsSpeaking(false);
+    if (localStreamRef.current) {
+      for (const track of localStreamRef.current.getAudioTracks()) {
+        track.enabled = false;
+      }
+    }
+  }, [isSelfMutedByHost]);
+
+  useEffect(() => {
     return () => {
       stopHardware();
     };

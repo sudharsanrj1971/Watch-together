@@ -176,6 +176,7 @@ export function useStudySyncClient({
   const rtcSignalListenerRef = useRef<((fromMemberId: string, signal: RtcSignalPayload) => void) | null>(
     null
   );
+  const roomCreatedFlagRef = useRef(false);
 
   const virtualTimeRef = useRef(0);
   const virtualLastTickRef = useRef(performance.now());
@@ -203,6 +204,7 @@ export function useStudySyncClient({
     statusText?: string;
     videoTitle?: string;
     videoUrl?: string;
+    defaultSpeed?: number;
   } | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -588,6 +590,7 @@ export function useStudySyncClient({
       socketRef.current = null;
 
       userDisconnectedRef.current = false;
+      roomCreatedFlagRef.current = false;
       clockRef.current.reset();
       setLastError(null);
       setRoomFullNotice(null);
@@ -675,6 +678,10 @@ export function useStudySyncClient({
         }
       });
 
+      socket.on('ROOM_CREATED', () => {
+        roomCreatedFlagRef.current = true;
+      });
+
       // --- Full State Snapshot ---
       socket.on('SYNC_STATE', (payload: { snapshot: RoomSnapshot }) => {
         const snap = payload.snapshot;
@@ -715,6 +722,21 @@ export function useStudySyncClient({
           executeAt: clockRef.current.serverNow() + 60,
           actionId: createActionId(),
         });
+
+        if (roomCreatedFlagRef.current) {
+          roomCreatedFlagRef.current = false;
+          const prefSpeed = sessionCredsRef.current?.defaultSpeed;
+          if (typeof prefSpeed === 'number' && Math.abs(prefSpeed - snap.state.playbackRate) > 0.01) {
+            const normalized = normalizePlaybackRate(prefSpeed);
+            socket.emit('message', {
+              type: 'rate',
+              rate: normalized,
+              position: expectedPos,
+              actionId: createActionId(),
+              version: snap.state.version,
+            } satisfies ClientWireMessage);
+          }
+        }
       });
 
       // --- On-Demand Sync Response (reconnect / recovery) ---
@@ -1388,6 +1410,7 @@ export function useStudySyncClient({
       statusText?: string;
       videoTitle?: string;
       videoUrl?: string;
+      defaultSpeed?: number;
     }) => {
       const creds = {
         serverUrl: opts.serverUrl || getDefaultWsUrl(),
@@ -1404,6 +1427,7 @@ export function useStudySyncClient({
         statusText: opts.statusText,
         videoTitle: opts.videoTitle,
         videoUrl: opts.videoUrl,
+        defaultSpeed: opts.defaultSpeed,
       };
       sessionCredsRef.current = creds;
       openConnection(creds);
@@ -1614,6 +1638,23 @@ export function useStudySyncClient({
     },
     [previewSeekLocally, sendSeekWithAck]
   );
+
+  const restartRoom = useCallback(() => {
+    const snap = snapshotRef.current;
+    previewSeekLocally(0);
+    if (!snap) {
+      if (hasExternalVideo && videoRef.current) {
+        void videoRef.current.play().catch(() => {});
+      }
+      return;
+    }
+    sendWs({
+      type: 'play',
+      position: 0,
+      actionId: createActionId(),
+      version: snap.state.version,
+    });
+  }, [hasExternalVideo, previewSeekLocally, sendWs, videoRef]);
 
   const requestSync = useCallback(() => {
     sendWs({ type: 'sync_request' });
@@ -2142,6 +2183,7 @@ export function useStudySyncClient({
     togglePlayPause,
     pauseRoom,
     seekRoom,
+    restartRoom,
     beginTimelineDrag,
     updateTimelineDrag,
     endTimelineDrag,

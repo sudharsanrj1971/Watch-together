@@ -30,9 +30,13 @@ import { VideoTimelineStrip } from './components/VideoTimelineStrip.tsx';
 
 type ActiveTab = 'notes' | 'doubts' | 'chat' | 'members' | 'summary' | 'settings';
 
+const BUILD_DEFAULT_WS_URL =
+  (import.meta as unknown as { env?: Record<string, string | undefined> }).env
+    ?.VITE_EXTENSION_WS_URL || 'ws://localhost:3000/ws';
+
 const DEFAULT_PREFS: UserPreferences = {
   displayName: 'Guest',
-  serverUrl: 'ws://localhost:3000/ws',
+  serverUrl: BUILD_DEFAULT_WS_URL,
   debugMode: false,
 };
 
@@ -73,14 +77,36 @@ export default function App() {
   }
 
   useEffect(() => {
-    chrome.storage.local.get(['studysync_prefs'], (result) => {
-      const saved = result.studysync_prefs as Partial<UserPreferences> | undefined;
-      if (saved) {
-        const merged = { ...DEFAULT_PREFS, ...saved };
+    let active = true;
+    async function loadInitialPrefs() {
+      let configDefaultUrl = BUILD_DEFAULT_WS_URL;
+      try {
+        const res = await fetch('./config.json');
+        if (res.ok) {
+          const cfg = (await res.json()) as { defaultServerUrl?: string };
+          if (typeof cfg.defaultServerUrl === 'string' && cfg.defaultServerUrl.trim()) {
+            configDefaultUrl = cfg.defaultServerUrl.trim();
+          }
+        }
+      } catch {
+        // fallback to build default
+      }
+      chrome.storage.local.get(['studysync_prefs'], (result) => {
+        if (!active) return;
+        const saved = result.studysync_prefs as Partial<UserPreferences> | undefined;
+        const merged: UserPreferences = {
+          ...DEFAULT_PREFS,
+          ...(saved ?? {}),
+          serverUrl: saved?.serverUrl?.trim() ? saved.serverUrl : configDefaultUrl,
+        };
         setPrefs(merged);
         sendToOffscreen({ type: 'set_debug', debugMode: merged.debugMode });
-      }
-    });
+      });
+    }
+    void loadInitialPrefs();
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -180,7 +206,7 @@ export default function App() {
   const selfMember = snapshot?.members.find((m) => m.id === snapshot.selfId);
   const isHost = Boolean(selfMember?.isHost);
   const canControlRoom = Boolean(
-    snapshot && (snapshot.settings.controlMode === 'everyone' || isHost)
+    snapshot && (snapshot.settings.controlMode === 'everyone' || isHost || selfMember?.role === 'moderator')
   );
 
   if (!snapshot) {
@@ -335,6 +361,7 @@ export default function App() {
           <ChatPanel
             messages={snapshot.chat}
             selfId={snapshot.selfId}
+            selfDisplayName={selfMember?.name || sanitizeDisplayName(prefs.displayName)}
             typingUsers={status.typingUsers ?? []}
             onSendChat={(text) => sendToOffscreen({ type: 'send_chat', text })}
             onToggleReaction={(messageId: string, emoji: ReactionEmoji) =>
@@ -346,6 +373,7 @@ export default function App() {
         {activeTab === 'members' && (
           <MembersPanel
             members={snapshot.members}
+            maxCapacity={snapshot.settings.maxCapacity ?? 100}
             selfId={snapshot.selfId}
             onTransferHost={(targetMemberId) =>
               sendToOffscreen({ type: 'transfer_host', targetMemberId })
@@ -366,6 +394,7 @@ export default function App() {
           <SettingsPanel
             settings={snapshot.settings}
             isHost={isHost}
+            canModerate={isHost || selfMember?.role === 'moderator'}
             prefs={prefs}
             onUpdateRoomSettings={(update: { controlMode?: ControlMode; waitForEveryone?: boolean }) =>
               sendToOffscreen({ type: 'update_settings', ...update })

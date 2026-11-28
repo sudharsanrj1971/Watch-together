@@ -5,11 +5,15 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "start": "tsx server.ts",
+    "start": "NODE_ENV=production tsx server.ts",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "extension:build": "vite build extension --config extension/vite.config.ts",
+    "extension:validate": "tsx scripts/extensionCli.ts validate",
+    "extension:package": "tsx scripts/extensionCli.ts package",
+    "extension:publish": "tsx scripts/extensionCli.ts publish"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

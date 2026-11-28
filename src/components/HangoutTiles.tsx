@@ -7,15 +7,30 @@ interface HangoutTilesProps {
   selfId: string;
   localStream: MediaStream | null;
   remoteStreams: Record<string, MediaStream>;
+  speakerDeviceId?: string;
 }
 
-function StreamVideo({ stream, muted }: { stream: MediaStream; muted?: boolean }) {
+function StreamVideo({
+  stream,
+  muted,
+  speakerDeviceId,
+}: {
+  stream: MediaStream;
+  muted?: boolean;
+  speakerDeviceId?: string;
+}) {
   const ref = useRef<HTMLVideoElement | null>(null);
   useEffect(() => {
     if (ref.current) {
       ref.current.srcObject = stream;
     }
   }, [stream]);
+  useEffect(() => {
+    const el = ref.current as (HTMLVideoElement & { setSinkId?: (id: string) => Promise<void> }) | null;
+    if (!el || muted || !speakerDeviceId || typeof el.setSinkId !== 'function') return;
+    const sinkId = speakerDeviceId === 'default' ? '' : speakerDeviceId;
+    el.setSinkId(sinkId).catch(() => {});
+  }, [muted, speakerDeviceId]);
   return (
     <video
       ref={ref}
@@ -34,6 +49,7 @@ export function HangoutTiles({
   selfId,
   localStream,
   remoteStreams,
+  speakerDeviceId,
 }: HangoutTilesProps) {
   const [layout, setLayout] = useState<'grid' | 'speaker'>('grid');
   const [pinnedId, setPinnedId] = useState<string | null>(null);
@@ -118,7 +134,7 @@ export function HangoutTiles({
               }`}
             >
               {hasVideoTrack && stream ? (
-                <StreamVideo stream={stream} muted={isSelf} />
+                <StreamVideo stream={stream} muted={isSelf} speakerDeviceId={speakerDeviceId} />
               ) : (
                 <div className="w-full h-full flex flex-col items-center justify-center gap-1 bg-gradient-to-b from-[#141826] to-[#0B0E17]">
                   <span
@@ -131,7 +147,9 @@ export function HangoutTiles({
               )}
 
               {/* Audio playback for remote audio-only streams */}
-              {!isSelf && stream && !hasVideoTrack && <StreamVideo stream={stream} muted={false} />}
+              {!isSelf && stream && !hasVideoTrack && (
+                <StreamVideo stream={stream} muted={false} speakerDeviceId={speakerDeviceId} />
+              )}
 
               <div className="absolute inset-x-1.5 bottom-1.5 flex items-center justify-between gap-1">
                 <span className="rounded-[6px] bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-white truncate max-w-[80%]">

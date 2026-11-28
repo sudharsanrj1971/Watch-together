@@ -241,3 +241,57 @@ test('RoomManager emits O(N) delta presence events, enforces 3-tier RBAC, and ha
   await redis.close();
   await mongo.close();
 });
+
+test('Creating a room with waitingRoomEnabled=true admits the host immediately and waitlists uninvited guests', async () => {
+  const redis = new RedisCoordinator();
+  const mongo = new MongoPersistenceStore();
+  const metrics = new MetricsCollector();
+  await redis.init('');
+  await mongo.init('');
+
+  const rooms = new RoomManager({ redis, mongo, metrics });
+  const hostT = new MockTransport('sock-wait-host');
+  const uninvitedT = new MockTransport('sock-wait-guest');
+  const invitedT = new MockTransport('sock-wait-invited');
+
+  rooms.initConnection(hostT);
+  rooms.initConnection(uninvitedT);
+  rooms.initConnection(invitedT);
+
+  await rooms.handleMessage(hostT, {
+    type: 'join',
+    name: 'HostCreator',
+    roomName: 'Gated Room',
+    waitingRoomEnabled: true,
+  });
+
+  const hostSync = hostT.sent.find((s) => s.canonicalEvent === 'SYNC_STATE');
+  assert.ok(hostSync, 'Host creator should be admitted immediately instead of waitlisted');
+  const snap = hostSync.payload.snapshot as { roomCode: string; selfId: string };
+  assert.equal(hostT.sent.some((s) => s.canonicalEvent === 'WAITING_ROOM_ENTER'), false);
+
+  await rooms.handleMessage(uninvitedT, {
+    type: 'join',
+    roomCode: snap.roomCode,
+    name: 'UninvitedGuest',
+  });
+  assert.ok(
+    uninvitedT.sent.some((s) => s.canonicalEvent === 'WAITING_ROOM_ENTER'),
+    'Uninvited guest should enter waiting room'
+  );
+
+  const inviteToken = issueInviteToken(snap.roomCode, snap.selfId);
+  await rooms.handleMessage(invitedT, {
+    type: 'join',
+    roomCode: snap.roomCode,
+    name: 'InvitedGuest',
+    inviteToken,
+  });
+  assert.ok(
+    invitedT.sent.some((s) => s.canonicalEvent === 'SYNC_STATE'),
+    'Invited guest should bypass waiting room'
+  );
+
+  await redis.close();
+  await mongo.close();
+});

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Coffee,
   EyeOff,
@@ -56,6 +56,14 @@ export function ModeStudioPanel({
 }: ModeStudioPanelProps) {
   const [teamAInput, setTeamAInput] = useState(party.teamA);
   const [teamBInput, setTeamBInput] = useState(party.teamB);
+
+  useEffect(() => {
+    setTeamAInput(party.teamA);
+  }, [party.teamA]);
+
+  useEffect(() => {
+    setTeamBInput(party.teamB);
+  }, [party.teamB]);
 
   const ratingEntries = Object.values(party.movieRatings);
   const avgRating =

@@ -89,3 +89,45 @@ pm2 save
 - `GET /ready` — Waits for Redis/Mongo initialization before signaling readiness to load balancers.
 - `GET /metrics` — JSON telemetry snapshot (`activeRooms`, `totalParticipants`, `driftP95Ms`, `socketIoConnections`, `redisLatencyMs`).
 - `GET /metrics?format=prometheus` — Prometheus text exposition format (`0.0.4`). Restrict `/metrics` to private subnets in `deploy/nginx.conf`.
+
+---
+
+## 6. Chrome Extension Packaging & Web Store Publishing
+
+Watch Together includes a Manifest V3 Chrome Extension (`extension/`) with automated validation, ZIP packaging, live `.zip` download endpoints, and Chrome Web Store Publish API integration.
+
+### Build, Validate & Package Locally
+
+```bash
+# Build extension/dist/ and bake a default sync server URL into config.json
+EXTENSION_WS_URL="wss://watch.example.com/ws" npm run extension:build
+
+# Validate MV3 manifest, icons (16/48/128), CSP, and entrypoints
+npm run extension:validate
+
+# Produce extension/release/watch-together-extension-v<version>.zip + .sha256
+npm run extension:package -- --ws wss://watch.example.com/ws
+```
+
+The live server also exposes:
+- `GET /api/extension/status` — bundle preflight validation & metadata
+- `GET /api/extension/package.zip` — streams a publish-ready `.zip` pre-configured for the current server's `wss://.../ws` endpoint
+- `GET /api/extension/privacy` — serves `PRIVACY.md` for Chrome Web Store listing verification
+
+### Automated Chrome Web Store Upload & Publish
+
+Configure OAuth2 credentials from the Google Cloud & Chrome Web Store Developer Console:
+
+```bash
+export CWS_EXTENSION_ID="your-32-char-extension-id"
+export CWS_CLIENT_ID="your-oauth-client-id.apps.googleusercontent.com"
+export CWS_CLIENT_SECRET="your-oauth-client-secret"
+export CWS_REFRESH_TOKEN="your-refresh-token"
+export EXTENSION_WS_URL="wss://watch.example.com/ws"
+
+# Dry run (builds, validates, packages .zip without uploading)
+npm run extension:publish -- --dry-run
+
+# Upload & publish to default Chrome Web Store channel (or --trusted-testers / --upload-only)
+npm run extension:publish
+```
