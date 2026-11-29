@@ -27,20 +27,22 @@ services:
     restart: unless-stopped
 
   app1:
-    image: node:22-alpine
-    working_dir: /app
-    volumes:
-      - ..:/app
-    command: ["sh", "-c", "npm ci && npm run build && npm run start"]
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        VITE_EXTENSION_WS_URL: ${EXTENSION_WS_URL:-ws://localhost/ws}
     environment:
       NODE_ENV: production
       PORT: 3000
       REDIS_URL: redis://redis:6379
       MONGODB_URI: mongodb://mongo:27017
       MONGODB_DB_NAME: ${MONGODB_DB_NAME:-watch_together}
-      AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET must be set}
+      AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET must be set (>= 32 chars)}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost,https://localhost}
+      ALLOWED_EXTENSION_IDS: ${ALLOWED_EXTENSION_IDS:-}
       APP_URL: ${APP_URL:-http://localhost}
+      EXTENSION_WS_URL: ${EXTENSION_WS_URL:-ws://localhost/ws}
       DEFAULT_ROOM_CAPACITY: ${DEFAULT_ROOM_CAPACITY:-100}
       MAX_ROOM_CAPACITY: ${MAX_ROOM_CAPACITY:-1000}
       MAX_MESSAGES_PER_SECOND: ${MAX_MESSAGES_PER_SECOND:-25}
@@ -48,6 +50,12 @@ services:
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      interval: 15s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
     depends_on:
       redis:
         condition: service_healthy
@@ -56,20 +64,22 @@ services:
     restart: unless-stopped
 
   app2:
-    image: node:22-alpine
-    working_dir: /app
-    volumes:
-      - ..:/app
-    command: ["sh", "-c", "npm ci && npm run build && npm run start"]
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        VITE_EXTENSION_WS_URL: ${EXTENSION_WS_URL:-ws://localhost/ws}
     environment:
       NODE_ENV: production
       PORT: 3000
       REDIS_URL: redis://redis:6379
       MONGODB_URI: mongodb://mongo:27017
       MONGODB_DB_NAME: ${MONGODB_DB_NAME:-watch_together}
-      AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET must be set}
+      AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET must be set (>= 32 chars)}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost,https://localhost}
+      ALLOWED_EXTENSION_IDS: ${ALLOWED_EXTENSION_IDS:-}
       APP_URL: ${APP_URL:-http://localhost}
+      EXTENSION_WS_URL: ${EXTENSION_WS_URL:-ws://localhost/ws}
       DEFAULT_ROOM_CAPACITY: ${DEFAULT_ROOM_CAPACITY:-100}
       MAX_ROOM_CAPACITY: ${MAX_ROOM_CAPACITY:-1000}
       MAX_MESSAGES_PER_SECOND: ${MAX_MESSAGES_PER_SECOND:-25}
@@ -77,6 +87,12 @@ services:
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      interval: 15s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
     depends_on:
       redis:
         condition: service_healthy
@@ -92,8 +108,10 @@ services:
     volumes:
       - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
     depends_on:
-      - app1
-      - app2
+      app1:
+        condition: service_healthy
+      app2:
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:

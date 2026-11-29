@@ -64,13 +64,13 @@ export const CHAT_STICKERS = [
 ] as const;
 
 export const DEFAULT_BIG_BUCK_BUNNY_URL =
-  'https://storage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4';
+  'https://media.w3.org/2010/05/bunny/movie.mp4';
 
 export const CURATED_STREAMS: CuratedStreamItem[] = [
   {
     id: 'bbb-movie',
     title: 'Big Buck Bunny (Blender Open Movie)',
-    subtitle: '4K / HD Creative Commons animated comedy short',
+    subtitle: 'HD Creative Commons animated comedy short',
     category: 'movie',
     videoUrl: DEFAULT_BIG_BUCK_BUNNY_URL,
     videoId: 'big-buck-bunny',
@@ -80,22 +80,22 @@ export const CURATED_STREAMS: CuratedStreamItem[] = [
   },
   {
     id: 'sintel-movie',
-    title: 'Sintel — Fantasy Short Film',
+    title: 'Sintel — Fantasy Short Trailer',
     subtitle: 'Blender Foundation open cinema adventure',
     category: 'movie',
-    videoUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4',
+    videoUrl: 'https://media.w3.org/2010/05/sintel/trailer.mp4',
     videoId: 'sintel-short',
-    durationSec: 888,
+    durationSec: 52,
     sourceKind: 'mp4',
   },
   {
-    id: 'tears-steel',
-    title: 'Tears of Steel — Sci-Fi Short',
-    subtitle: 'Live-action & VFX sci-fi film',
+    id: 'bbb-trailer',
+    title: 'Big Buck Bunny — Cinema Trailer',
+    subtitle: 'Quick fast-load animated teaser',
     category: 'movie',
-    videoUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4',
-    videoId: 'tears-of-steel',
-    durationSec: 734,
+    videoUrl: 'https://media.w3.org/2010/05/bunny/trailer.mp4',
+    videoId: 'bbb-trailer',
+    durationSec: 32,
     sourceKind: 'mp4',
   },
   {
@@ -125,7 +125,7 @@ export const CURATED_STREAMS: CuratedStreamItem[] = [
     title: 'Elephants Dream (Surreal Animation)',
     subtitle: 'Classic open-source animated film',
     category: 'gaming',
-    videoUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4',
+    videoUrl: 'https://archive.org/download/ElephantsDream/ed_1024_512kb.mp4',
     videoId: 'elephants-dream',
     durationSec: 653,
     sourceKind: 'mp4',

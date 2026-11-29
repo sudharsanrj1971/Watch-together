@@ -167,18 +167,30 @@ test('PartyGames engine hides Charades answer from non-actors and matches fuzzy 
   assert.equal(matchesGuess('unrelated title', 'The Lion King'), false);
 });
 
-test('createOriginChecker allows Cloud Run, forwarded host, loopback, extension, and blocks untrusted origins', () => {
-  const isAllowed = createOriginChecker(true);
+test('createOriginChecker rejects wildcard chrome-extension and external preview domains while allowing configured extension IDs, APP_URL, forwarded host, and loopback', () => {
+  const isAllowed = createOriginChecker(true, {
+    allowedExtensionIds: ['abcdefghijklmnopqrstuvwxyzabcdef'],
+    appUrl: 'https://ais-dev-eh6572nixnualww2taitl7-244048517052.asia-southeast1.run.app',
+  });
+  // Exact APP_URL or matching same-host preview domain allowed
   assert.equal(
     isAllowed('https://ais-dev-eh6572nixnualww2taitl7-244048517052.asia-southeast1.run.app', {
       host: '127.0.0.1:3000',
     }),
     true
   );
+  // Different untrusted *.run.app origin is BLOCKED
   assert.equal(
-    isAllowed('https://studysync.example.com', {
+    isAllowed('https://attacker-service-12345.asia-southeast1.run.app', {
       host: '127.0.0.1:3000',
-      'x-forwarded-host': 'studysync.example.com',
+    }),
+    false
+  );
+  // Same forwarded host allowed
+  assert.equal(
+    isAllowed('https://watchtogether.example.com', {
+      host: '127.0.0.1:3000',
+      'x-forwarded-host': 'watchtogether.example.com',
     }),
     true
   );
@@ -186,6 +198,14 @@ test('createOriginChecker allows Cloud Run, forwarded host, loopback, extension,
     isAllowed('http://localhost:3000', { host: '127.0.0.1:3000' }),
     true
   );
-  assert.equal(isAllowed('chrome-extension://abcdefghijklmnop', { host: 'localhost:8080' }), true);
+  // Configured extension ID allowed, unknown extension ID REJECTED
+  assert.equal(
+    isAllowed('chrome-extension://abcdefghijklmnopqrstuvwxyzabcdef', { host: 'localhost:8080' }),
+    true
+  );
+  assert.equal(
+    isAllowed('chrome-extension://zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz', { host: 'localhost:8080' }),
+    false
+  );
   assert.equal(isAllowed('https://evil.example.org', { host: '127.0.0.1:3000' }), false);
 });

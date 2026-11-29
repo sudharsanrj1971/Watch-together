@@ -7,10 +7,54 @@ export function sanitizeString(value: string, maxLen: number): string {
   return value.replace(CONTROL_CHARS, '').trim().slice(0, maxLen);
 }
 
+function isPrivateOrMetadataHost(hostname: string): boolean {
+  const clean = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (
+    clean === 'metadata.google.internal' ||
+    clean === 'metadata' ||
+    clean === '0.0.0.0' ||
+    clean === '::' ||
+    clean.startsWith('169.254.')
+  ) {
+    return true;
+  }
+  if (process.env.NODE_ENV === 'production') {
+    if (
+      clean === 'localhost' ||
+      clean === '::1' ||
+      clean.endsWith('.local') ||
+      clean.endsWith('.internal') ||
+      clean.startsWith('127.') ||
+      clean.startsWith('10.') ||
+      clean.startsWith('192.168.') ||
+      clean.startsWith('fc') ||
+      clean.startsWith('fd') ||
+      clean.startsWith('fe80:')
+    ) {
+      return true;
+    }
+    const match172 = clean.match(/^172\.(\d{1,3})\./);
+    if (match172) {
+      const octet = Number(match172[1]);
+      if (octet >= 16 && octet <= 31) return true;
+    }
+  }
+  return false;
+}
+
 export function isValidHttpUrl(raw: string): boolean {
   try {
     const parsed = new URL(raw);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return false;
+    }
+    if (parsed.username || parsed.password) {
+      return false;
+    }
+    if (isPrivateOrMetadataHost(parsed.hostname)) {
+      return false;
+    }
+    return true;
   } catch {
     return false;
   }
@@ -20,7 +64,7 @@ const SafeUrlSchema = z
   .string()
   .max(2048)
   .refine((v) => v === '' || isValidHttpUrl(v), {
-    message: 'Only http:// and https:// URLs are permitted',
+    message: 'Only safe public http:// and https:// URLs without credentials are permitted',
   });
 
 const RoomCodeSchema = z
@@ -413,11 +457,6 @@ function isLoopbackHostname(hostname: string): boolean {
   return clean === 'localhost' || clean === '127.0.0.1' || clean === '::1';
 }
 
-function isTrustedPreviewHostname(hostname: string): boolean {
-  const clean = hostname.toLowerCase();
-  return clean.endsWith('.run.app') || clean.endsWith('.aistudio.google.com');
-}
-
 function getHostnameFromHostHeader(hostValue: string): string {
   try {
     return new URL(`http://${hostValue}`).hostname;
@@ -426,16 +465,41 @@ function getHostnameFromHostHeader(hostValue: string): string {
   }
 }
 
-export function createOriginChecker(allowSameHostOrigin = true) {
-  const extraAllowedOrigins = (process.env.ALLOWED_ORIGINS ?? '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
+export interface OriginCheckerOptions {
+  requireOrigin?: boolean;
+  allowedExtensionIds?: string[];
+  allowedOrigins?: string[];
+  appUrl?: string;
+}
+
+export function createOriginChecker(
+  allowSameHostOrigin = true,
+  options?: OriginCheckerOptions
+) {
+  const extraAllowedOrigins = new Set(
+    [
+      ...(process.env.ALLOWED_ORIGINS ?? '').split(','),
+      ...(options?.allowedOrigins ?? []),
+    ]
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
+
+  const allowedExtensionIds = new Set(
+    [
+      ...(process.env.ALLOWED_EXTENSION_IDS ?? '').split(','),
+      process.env.CWS_EXTENSION_ID ?? '',
+      ...(options?.allowedExtensionIds ?? []),
+    ]
+      .map((s) => s.trim().toLowerCase())
+      .filter((id) => /^[a-p]{32}$/.test(id) || /^[a-z0-9_-]{16,64}$/.test(id))
+  );
 
   let configuredAppOrigin: string | null = null;
-  if (process.env.APP_URL) {
+  const rawAppUrl = options?.appUrl ?? process.env.APP_URL;
+  if (rawAppUrl) {
     try {
-      configuredAppOrigin = new URL(process.env.APP_URL).origin;
+      configuredAppOrigin = new URL(rawAppUrl).origin;
     } catch {
       configuredAppOrigin = null;
     }
@@ -443,17 +507,35 @@ export function createOriginChecker(allowSameHostOrigin = true) {
 
   return function isOriginAllowed(
     origin: string | undefined,
-    hostOrHeaders?: string | IncomingHttpHeaders
+    hostOrHeaders?: string | IncomingHttpHeaders,
+    checkOpts?: { requireOrigin?: boolean }
   ): boolean {
-    if (!origin) return true;
-    if (origin.startsWith('chrome-extension://')) return true;
-    if (extraAllowedOrigins.includes(origin)) return true;
+    const mustHaveOrigin =
+      checkOpts?.requireOrigin ??
+      options?.requireOrigin ??
+      (process.env.NODE_ENV === 'production' && process.env.ALLOW_ORIGINLESS_WS !== 'true');
+
+    if (!origin) {
+      return !mustHaveOrigin;
+    }
 
     let parsed: URL;
     try {
       parsed = new URL(origin);
     } catch {
       return false;
+    }
+
+    if (parsed.protocol === 'chrome-extension:') {
+      const extId = parsed.hostname.toLowerCase();
+      if (!extId) return false;
+      if (allowedExtensionIds.has(extId)) return true;
+      if (extraAllowedOrigins.has(origin)) return true;
+      return false;
+    }
+
+    if (extraAllowedOrigins.has(origin) || extraAllowedOrigins.has(parsed.origin)) {
+      return true;
     }
 
     if (configuredAppOrigin && parsed.origin === configuredAppOrigin) {
@@ -489,18 +571,14 @@ export function createOriginChecker(allowSameHostOrigin = true) {
       const candidateHostname = getHostnameFromHostHeader(host).toLowerCase();
       if (
         parsed.hostname.toLowerCase() === candidateHostname &&
-        (host === `${candidateHostname}:443` && parsed.protocol === 'https:' ||
-          host === `${candidateHostname}:80` && parsed.protocol === 'http:')
+        ((host === `${candidateHostname}:443` && parsed.protocol === 'https:') ||
+          (host === `${candidateHostname}:80` && parsed.protocol === 'http:'))
       ) {
         return true;
       }
       if (isLoopbackHostname(parsed.hostname) && isLoopbackHostname(candidateHostname)) {
         return true;
       }
-    }
-
-    if (parsed.protocol === 'https:' && isTrustedPreviewHostname(parsed.hostname)) {
-      return true;
     }
 
     return false;

@@ -621,6 +621,8 @@ export default function App() {
             durationValid={sync.durationValid}
             mediaEnded={sync.mediaEnded}
             mediaError={sync.mediaError}
+            autoplayMuted={sync.autoplayMuted}
+            autoplayBlocked={sync.autoplayBlocked}
             canControl={canControl}
             localFileUrl={localFileUrl}
             theaterMode={theaterMode}
@@ -636,11 +638,14 @@ export default function App() {
             youtubeBridgeRef={youtubeBridgeRef}
             serverNow={sync.serverNow}
             onTogglePlayPause={handleTogglePlayPause}
+            onResumeBlockedPlayback={sync.resumeBlockedPlayback}
+            onClearAutoplayMuted={sync.clearAutoplayMuted}
             onSeek={sync.seekRoom}
             onDragSeekStart={sync.beginTimelineDrag}
             onDragSeekMove={sync.updateTimelineDrag}
             onDragSeekEnd={sync.endTimelineDrag}
             onMediaLoadedMetadata={sync.handleMediaLoadedMetadata}
+            onMediaCanPlay={sync.handleMediaCanPlay}
             onMediaDurationChange={sync.handleMediaDurationChange}
             onMediaTimeUpdate={sync.handleMediaTimeUpdate}
             onMediaProgress={sync.handleMediaProgress}

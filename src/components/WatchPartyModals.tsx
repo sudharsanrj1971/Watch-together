@@ -1227,9 +1227,11 @@ export function WatchPartyModals({
                   onClick={async () => {
                     setExtDownloading(true);
                     try {
-                      const targetWs = extWsOverride.trim() || extStatus.defaultWsUrl;
+                      const targetWs = extWsOverride.trim();
+                      const useOverride =
+                        Boolean(targetWs) && targetWs !== extStatus.defaultWsUrl;
                       const url = `/api/extension/package.zip${
-                        targetWs ? `?ws=${encodeURIComponent(targetWs)}` : ''
+                        useOverride ? `?ws=${encodeURIComponent(targetWs)}` : ''
                       }`;
                       const res = await fetch(url);
                       if (!res.ok) throw new Error(`Download failed (${res.status})`);

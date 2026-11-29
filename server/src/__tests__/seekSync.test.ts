@@ -89,20 +89,36 @@ test('Real-time SEEK sync: Big Buck Bunny default, open participant seeking, 120
     guestB.emit('message', { type: 'join', roomCode, name: 'GuestRohan' });
     await gBSnapPromise;
 
-    // Track if guestA ever receives its own SEEK echo
+    // Track if host or guestA ever receives its own SEEK echo
+    let hostEchoCount = 0;
     let guestAEchoCount = 0;
-    guestA.on('SEEK', () => {
-      guestAEchoCount += 1;
+    const gASelfId = (await gASnapPromise).snapshot.selfId;
+    host.on('SEEK', (ev: { actorId?: string }) => {
+      if (ev.actorId === hostSnap.selfId) hostEchoCount += 1;
+    });
+    guestA.on('SEEK', (ev: { actorId?: string }) => {
+      if (ev.actorId === gASelfId) guestAEchoCount += 1;
     });
 
-    // 3. Non-host GuestA seeks in a host-only room -> MUST succeed & exclude originator
-    const hostSeekPromise = waitForEvent<{ position: number; version: number; actorName: string }>(
-      host,
+    // 3a. Non-host GuestA seeks in a host-only room -> MUST be denied (ERROR HOST_ONLY)
+    const guestDeniedPromise = waitForEvent<{ code: string; message: string }>(guestA, 'ERROR');
+    await emitMessageAck(guestA, {
+      type: 'seek',
+      position: 99,
+      actionId: 'unauth-seek',
+      version: hostSnap.state.version,
+    });
+    const deniedErr = await guestDeniedPromise;
+    assert.equal(deniedErr.code, 'HOST_ONLY');
+
+    // 3b. Host seeks in host-only room -> succeeds & excludes originator
+    const guestASeekPromise = waitForEvent<{ position: number; version: number; actorName: string }>(
+      guestA,
       'SEEK'
     );
     const guestBSeekPromise = waitForEvent<{ position: number; version: number }>(guestB, 'SEEK');
 
-    const ack1 = await emitMessageAck(guestA, {
+    const ack1 = await emitMessageAck(host, {
       type: 'seek',
       position: 142.5,
       actionId: 'drag-1',
@@ -112,13 +128,18 @@ test('Real-time SEEK sync: Big Buck Bunny default, open participant seeking, 120
     assert.equal(ack1.position, 142.5);
     assert.equal(ack1.version, 2);
 
-    const [hostSeek, guestBSeek] = await Promise.all([hostSeekPromise, guestBSeekPromise]);
-    assert.equal(hostSeek.position, 142.5);
-    assert.equal(hostSeek.actorName, 'GuestPriya');
+    const [guestASeek, guestBSeek] = await Promise.all([guestASeekPromise, guestBSeekPromise]);
+    assert.equal(guestASeek.position, 142.5);
+    assert.equal(guestASeek.actorName, 'HostArjun');
     assert.equal(guestBSeek.position, 142.5);
     assert.equal(guestBSeek.version, 2);
 
-    // 4. Rapid ~120ms throttled drag steps + final release seek
+    // 3c. Promote GuestA to moderator -> now GuestA CAN seek in host-only room
+    const gAIdPromise = waitForEvent<{ role: string }>(guestA, 'ROLE_UPDATED');
+    host.emit('message', { type: 'role_update', targetMemberId: gASelfId, role: 'moderator' });
+    await gAIdPromise;
+
+    // 4. Rapid ~120ms throttled drag steps + final release seek by Moderator GuestA
     const dragSteps = [160, 185, 210.75];
     for (let i = 0; i < dragSteps.length; i += 1) {
       await new Promise((r) => setTimeout(r, 120));
@@ -136,8 +157,9 @@ test('Real-time SEEK sync: Big Buck Bunny default, open participant seeking, 120
       assert.equal(bRes.position, dragSteps[i]);
     }
 
-    // Confirm originator NEVER received SEEK echo
+    // Confirm originators NEVER received SEEK echo
     await new Promise((r) => setTimeout(r, 50));
+    assert.equal(hostEchoCount, 0);
     assert.equal(guestAEchoCount, 0);
 
     // 5. Reconnect / on-demand SYNC_REQUEST returns authoritative state

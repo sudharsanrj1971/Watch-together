@@ -105,16 +105,25 @@ export function extractYouTubeVideoId(rawUrl: string): string | null {
   return null;
 }
 
+export function escapeMarkdown(input: string): string {
+  return sanitizeText(input, 1200)
+    .replace(/<[^>]*>/g, '')
+    .replace(/([\\`*_{}[\]()#+\-!>|])/g, '\\$1')
+    .replace(/\r?\n/g, ' ');
+}
+
 export function buildMarkdownExport(snapshot: RoomSnapshot): string {
   const lines: string[] = [];
-  const title = snapshot.state.videoTitle || 'Study Session';
-  lines.push(`# StudySync Notes — ${title}`);
+  const title = escapeMarkdown(snapshot.state.videoTitle || 'Watch Together Session');
+  lines.push(`# Watch Together Notes — ${title}`);
   lines.push('');
-  lines.push(`- **Room Code**: \`${snapshot.roomCode}\``);
+  lines.push(`- **Room Code**: \`${escapeMarkdown(snapshot.roomCode)}\``);
   if (snapshot.state.videoUrl && isSafeHttpUrl(snapshot.state.videoUrl)) {
-    lines.push(`- **Video**: ${snapshot.state.videoUrl}`);
+    lines.push(`- **Video**: \`${snapshot.state.videoUrl.replace(/[`\s]/g, '')}\``);
   }
-  lines.push(`- **Participants**: ${snapshot.members.map((m) => m.name).join(', ') || 'None'}`);
+  lines.push(
+    `- **Participants**: ${snapshot.members.map((m) => escapeMarkdown(m.name)).join(', ') || 'None'}`
+  );
   lines.push(`- **Exported**: ${new Date().toISOString()}`);
   lines.push('');
 
@@ -127,7 +136,7 @@ export function buildMarkdownExport(snapshot: RoomSnapshot): string {
     for (const note of sortedNotes) {
       const thumbTag = isSafeThumbnailDataUrl(note.thumbnailDataUrl) ? ' _(frame attached)_' : '';
       lines.push(
-        `- **[${formatTimestamp(note.timestampSec)}]** _(${note.authorName})_${thumbTag}: ${note.text}`
+        `- **[${formatTimestamp(note.timestampSec)}]** _(${escapeMarkdown(note.authorName)})_${thumbTag}: ${escapeMarkdown(note.text)}`
       );
     }
   }
@@ -140,18 +149,20 @@ export function buildMarkdownExport(snapshot: RoomSnapshot): string {
   } else {
     const sortedFlags = [...snapshot.flags].sort((a, b) => a.timestampSec - b.timestampSec);
     for (const flag of sortedFlags) {
-      const topicSuffix = flag.topic ? ` — ${flag.topic}` : '';
-      lines.push(`- **[${formatTimestamp(flag.timestampSec)}]** Flagged by ${flag.authorName}${topicSuffix}`);
+      const topicSuffix = flag.topic ? ` — ${escapeMarkdown(flag.topic)}` : '';
+      lines.push(
+        `- **[${formatTimestamp(flag.timestampSec)}]** Flagged by ${escapeMarkdown(flag.authorName)}${topicSuffix}`
+      );
     }
   }
   lines.push('');
 
   if (snapshot.summary) {
-    lines.push('## AI Study Summary');
+    lines.push('## AI Session Summary');
     lines.push('');
     lines.push('### Key Points');
     for (const point of snapshot.summary.keyPoints) {
-      lines.push(`- ${point}`);
+      lines.push(`- ${escapeMarkdown(point)}`);
     }
     lines.push('');
 
@@ -159,7 +170,7 @@ export function buildMarkdownExport(snapshot: RoomSnapshot): string {
       lines.push('### Topics People Struggled With');
       for (const item of snapshot.summary.struggleTopics) {
         lines.push(
-          `- **[${formatTimestamp(item.timestampSec)}]** **${item.topic}** (${item.flagCount} flags): ${item.reason}`
+          `- **[${formatTimestamp(item.timestampSec)}]** **${escapeMarkdown(item.topic)}** (${item.flagCount} flags): ${escapeMarkdown(item.reason)}`
         );
       }
       lines.push('');
@@ -167,7 +178,7 @@ export function buildMarkdownExport(snapshot: RoomSnapshot): string {
 
     lines.push('### Revision Checklist');
     for (const item of snapshot.summary.revisionChecklist) {
-      lines.push(`- [ ] ${item}`);
+      lines.push(`- [ ] ${escapeMarkdown(item)}`);
     }
     lines.push('');
   }

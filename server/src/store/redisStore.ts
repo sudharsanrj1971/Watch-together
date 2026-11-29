@@ -102,20 +102,143 @@ redis.call('PEXPIRE', key, window + 1000)
 return 1
 `;
 
+export interface ClusterBusEnvelope {
+  originNodeId: string;
+  kind:
+    | 'ROOM_DOC_SYNC'
+    | 'WS_ROOM_EVENT'
+    | 'TARGET_MEMBER_EVENT'
+    | 'STAFF_EVENT'
+    | 'WAITING_DECISION'
+    | 'ROOM_ENDED';
+  roomCode: string;
+  payload: Record<string, unknown>;
+}
+
+export interface ClusterBusBridge {
+  publish(channel: string, message: string): Promise<void>;
+  subscribe(channel: string, handler: (message: string) => void): () => void;
+  sharedKv?: {
+    meta: Map<string, RoomCoordinationMeta>;
+    members: Map<string, Map<string, string>>;
+    waiting: Map<string, Map<string, number>>;
+    roomDocs: Map<string, string>;
+    publicRooms: Map<string, string>;
+  };
+}
+
+export function createInMemoryClusterBus(): ClusterBusBridge {
+  const listeners = new Map<string, Set<(message: string) => void>>();
+  const sharedKv = {
+    meta: new Map<string, RoomCoordinationMeta>(),
+    members: new Map<string, Map<string, string>>(),
+    waiting: new Map<string, Map<string, number>>(),
+    roomDocs: new Map<string, string>(),
+    publicRooms: new Map<string, string>(),
+  };
+  return {
+    sharedKv,
+    async publish(channel, message) {
+      const subs = listeners.get(channel);
+      if (!subs) return;
+      for (const fn of subs) {
+        queueMicrotask(() => fn(message));
+      }
+    },
+    subscribe(channel, handler) {
+      let subs = listeners.get(channel);
+      if (!subs) {
+        subs = new Set();
+        listeners.set(channel, subs);
+      }
+      subs.add(handler);
+      return () => {
+        subs?.delete(handler);
+      };
+    },
+  };
+}
+
+const CLUSTER_BUS_CHANNEL = 'wt:cluster:bus';
+
+const UNLOCK_LUA = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0
+`;
+
 export class RedisCoordinator {
   private cmdClient: Redis | null = null;
   private pubClient: Redis | null = null;
   private subClient: Redis | null = null;
+  private clusterPubClient: Redis | null = null;
+  private clusterSubClient: Redis | null = null;
   private mode: 'redis' | 'memory' = 'memory';
   private lastLatencyMs: number | null = null;
   private admitSha: string | null = null;
   private rateLimitSha: string | null = null;
+  private unlockSha: string | null = null;
 
-  // In-memory atomic fallback state
-  private readonly memMeta = new Map<string, RoomCoordinationMeta>();
-  private readonly memMembers = new Map<string, Map<string, string>>();
-  private readonly memWaiting = new Map<string, Map<string, number>>();
+  private clusterHandlers = new Set<(env: ClusterBusEnvelope) => void>();
+  private externalBus: ClusterBusBridge | null = null;
+  private externalBusUnsub: (() => void) | null = null;
+
+  // In-memory atomic fallback state (plus shared simulated doc map when externalBus attached)
+  private memMeta = new Map<string, RoomCoordinationMeta>();
+  private memMembers = new Map<string, Map<string, string>>();
+  private memWaiting = new Map<string, Map<string, number>>();
   private readonly memRateWindows = new Map<string, number[]>();
+  private memRoomDocs = new Map<string, string>();
+  private memPublicRooms = new Map<string, string>();
+
+  attachClusterBridge(bridge: ClusterBusBridge): void {
+    this.externalBusUnsub?.();
+    this.externalBus = bridge;
+    if (bridge.sharedKv) {
+      this.memMeta = bridge.sharedKv.meta;
+      this.memMembers = bridge.sharedKv.members;
+      this.memWaiting = bridge.sharedKv.waiting;
+      this.memRoomDocs = bridge.sharedKv.roomDocs;
+      this.memPublicRooms = bridge.sharedKv.publicRooms;
+    }
+    this.externalBusUnsub = bridge.subscribe(CLUSTER_BUS_CHANNEL, (raw) => {
+      try {
+        const parsed = JSON.parse(raw) as ClusterBusEnvelope;
+        for (const handler of this.clusterHandlers) {
+          handler(parsed);
+        }
+      } catch {
+        // ignore malformed bus payload
+      }
+    });
+  }
+
+  onClusterEvent(handler: (env: ClusterBusEnvelope) => void): () => void {
+    this.clusterHandlers.add(handler);
+    return () => {
+      this.clusterHandlers.delete(handler);
+    };
+  }
+
+  hasClusterBus(): boolean {
+    return this.mode === 'redis' || this.externalBus !== null;
+  }
+
+  async publishClusterEvent(env: ClusterBusEnvelope): Promise<void> {
+    const serialized = JSON.stringify(env);
+    if (this.mode === 'redis' && this.clusterPubClient) {
+      await this.clusterPubClient.publish(CLUSTER_BUS_CHANNEL, serialized).catch((err) => {
+        logEvent('warn', 'redis_cluster_publish_failed', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+      return;
+    }
+    if (this.externalBus) {
+      await this.externalBus.publish(CLUSTER_BUS_CHANNEL, serialized);
+    }
+  }
 
   async init(redisUrl = process.env.REDIS_URL?.trim()): Promise<'redis' | 'memory'> {
     if (!redisUrl) {
@@ -138,27 +261,29 @@ export class RedisCoordinator {
       this.cmdClient = new Redis(redisUrl, opts);
       this.pubClient = new Redis(redisUrl, opts);
       this.subClient = this.pubClient.duplicate();
+      this.clusterPubClient = new Redis(redisUrl, opts);
+      this.clusterSubClient = this.clusterPubClient.duplicate();
 
-      this.cmdClient.on('error', (err) => {
-        if (this.mode === 'redis') {
-          logEvent('warn', 'redis_cmd_error', { error: err.message });
-        }
-      });
-      this.pubClient.on('error', (err) => {
-        if (this.mode === 'redis') {
-          logEvent('warn', 'redis_pub_error', { error: err.message });
-        }
-      });
-      this.subClient.on('error', (err) => {
-        if (this.mode === 'redis') {
-          logEvent('warn', 'redis_sub_error', { error: err.message });
-        }
-      });
+      for (const [label, client] of [
+        ['cmd', this.cmdClient],
+        ['pub', this.pubClient],
+        ['sub', this.subClient],
+        ['cluster_pub', this.clusterPubClient],
+        ['cluster_sub', this.clusterSubClient],
+      ] as const) {
+        client.on('error', (err) => {
+          if (this.mode === 'redis') {
+            logEvent('warn', `redis_${label}_error`, { error: err.message });
+          }
+        });
+      }
 
       await Promise.all([
         this.cmdClient.connect(),
         this.pubClient.connect(),
         this.subClient.connect(),
+        this.clusterPubClient.connect(),
+        this.clusterSubClient.connect(),
       ]);
 
       const start = performance.now();
@@ -167,6 +292,21 @@ export class RedisCoordinator {
 
       this.admitSha = (await this.cmdClient.script('LOAD', ADMIT_LUA_SCRIPT)) as string;
       this.rateLimitSha = (await this.cmdClient.script('LOAD', RATE_LIMIT_LUA)) as string;
+      this.unlockSha = (await this.cmdClient.script('LOAD', UNLOCK_LUA)) as string;
+
+      this.clusterSubClient.on('message', (channel, raw) => {
+        if (channel !== CLUSTER_BUS_CHANNEL) return;
+        try {
+          const parsed = JSON.parse(raw) as ClusterBusEnvelope;
+          for (const handler of this.clusterHandlers) {
+            handler(parsed);
+          }
+        } catch {
+          // ignore
+        }
+      });
+      await this.clusterSubClient.subscribe(CLUSTER_BUS_CHANNEL);
+
       this.mode = 'redis';
 
       logEvent('info', 'redis_coordinator_connected', {
@@ -214,6 +354,111 @@ export class RedisCoordinator {
       key: 'wt:socketio',
       requestsTimeout: 5000,
     });
+  }
+
+  async withRoomLock<T>(roomCode: string, fn: () => Promise<T>): Promise<T> {
+    if (this.mode !== 'redis' || !this.cmdClient) {
+      return fn();
+    }
+    const lockKey = `wt:room:${roomCode.toUpperCase()}:lock`;
+    const lockVal = `${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+    let acquired = false;
+    for (let attempt = 0; attempt < 25; attempt += 1) {
+      const res = await this.cmdClient.set(lockKey, lockVal, 'PX', 3000, 'NX');
+      if (res === 'OK') {
+        acquired = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    try {
+      return await fn();
+    } finally {
+      if (acquired && this.cmdClient) {
+        if (this.unlockSha) {
+          await this.cmdClient.evalsha(this.unlockSha, 1, lockKey, lockVal).catch(() => {});
+        } else {
+          await this.cmdClient.del(lockKey).catch(() => {});
+        }
+      }
+    }
+  }
+
+  async saveRoomDoc(
+    roomCode: string,
+    doc: Record<string, unknown>,
+    publicListing: Record<string, unknown> | null
+  ): Promise<void> {
+    const code = roomCode.toUpperCase();
+    const rawDoc = JSON.stringify(doc);
+    this.memRoomDocs.set(code, rawDoc);
+    if (publicListing) {
+      this.memPublicRooms.set(code, JSON.stringify(publicListing));
+    } else {
+      this.memPublicRooms.delete(code);
+    }
+
+    if (this.mode === 'redis' && this.cmdClient) {
+      try {
+        await this.cmdClient.set(`wt:room:${code}:doc`, rawDoc, 'EX', 86400);
+        if (publicListing) {
+          await this.cmdClient.hset('wt:public_rooms', code, JSON.stringify(publicListing));
+        } else {
+          await this.cmdClient.hdel('wt:public_rooms', code);
+        }
+      } catch (err) {
+        logEvent('warn', 'redis_save_room_doc_failed', {
+          roomCode: code,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+  }
+
+  async loadRoomDoc(roomCode: string): Promise<Record<string, unknown> | null> {
+    const code = roomCode.toUpperCase();
+    if (this.mode === 'redis' && this.cmdClient) {
+      try {
+        const raw = await this.cmdClient.get(`wt:room:${code}:doc`);
+        if (raw) {
+          this.memRoomDocs.set(code, raw);
+          return JSON.parse(raw) as Record<string, unknown>;
+        }
+        return null;
+      } catch (err) {
+        logEvent('warn', 'redis_load_room_doc_failed', {
+          roomCode: code,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    const localRaw = this.memRoomDocs.get(code);
+    return localRaw ? (JSON.parse(localRaw) as Record<string, unknown>) : null;
+  }
+
+  async listPublicRoomsFromCluster(): Promise<Array<Record<string, unknown>> | null> {
+    if (this.mode === 'redis' && this.cmdClient) {
+      try {
+        const all = await this.cmdClient.hgetall('wt:public_rooms');
+        return Object.values(all)
+          .map((raw) => {
+            try {
+              return JSON.parse(raw) as Record<string, unknown>;
+            } catch {
+              return null;
+            }
+          })
+          .filter((x): x is Record<string, unknown> => x !== null);
+      } catch {
+        return null;
+      }
+    }
+    if (this.externalBus) {
+      return Array.from(this.memPublicRooms.values()).map(
+        (raw) => JSON.parse(raw) as Record<string, unknown>
+      );
+    }
+    return null;
   }
 
   async syncRoomMeta(roomCode: string, meta: RoomCoordinationMeta): Promise<void> {
@@ -405,15 +650,19 @@ export class RedisCoordinator {
     this.memMeta.delete(code);
     this.memMembers.delete(code);
     this.memWaiting.delete(code);
+    this.memRoomDocs.delete(code);
+    this.memPublicRooms.delete(code);
     if (this.mode === 'redis' && this.cmdClient) {
-      await this.cmdClient
-        .del(
+      await Promise.all([
+        this.cmdClient.del(
           `wt:room:${code}:meta`,
           `wt:room:${code}:members`,
           `wt:room:${code}:waiting`,
-          `wt:room:${code}:state`
-        )
-        .catch(() => {});
+          `wt:room:${code}:state`,
+          `wt:room:${code}:doc`
+        ),
+        this.cmdClient.hdel('wt:public_rooms', code),
+      ]).catch(() => {});
     }
   }
 
@@ -427,7 +676,11 @@ export class RedisCoordinator {
     }
   }
 
-  async checkRateLimit(bucketKey: string, limitPerSec: number): Promise<boolean> {
+  async checkRateLimit(
+    bucketKey: string,
+    limit: number,
+    windowMs = 1000
+  ): Promise<boolean> {
     const now = Date.now();
     if (this.mode === 'redis' && this.cmdClient && this.rateLimitSha) {
       try {
@@ -436,8 +689,8 @@ export class RedisCoordinator {
           1,
           `wt:rl:${bucketKey}`,
           String(now),
-          '1000',
-          String(limitPerSec),
+          String(windowMs),
+          String(limit),
           `${now}-${Math.random().toString(36).slice(2, 8)}`
         )) as number;
         return allowed === 1;
@@ -447,9 +700,9 @@ export class RedisCoordinator {
     }
 
     const list = this.memRateWindows.get(bucketKey) ?? [];
-    const cutoff = now - 1000;
+    const cutoff = now - windowMs;
     const filtered = list.filter((ts) => ts > cutoff);
-    if (filtered.length >= limitPerSec) {
+    if (filtered.length >= limit) {
       this.memRateWindows.set(bucketKey, filtered);
       return false;
     }
@@ -459,10 +712,18 @@ export class RedisCoordinator {
   }
 
   private async closeClientsOnly(): Promise<void> {
-    const clients = [this.cmdClient, this.pubClient, this.subClient];
+    const clients = [
+      this.cmdClient,
+      this.pubClient,
+      this.subClient,
+      this.clusterPubClient,
+      this.clusterSubClient,
+    ];
     this.cmdClient = null;
     this.pubClient = null;
     this.subClient = null;
+    this.clusterPubClient = null;
+    this.clusterSubClient = null;
     await Promise.all(
       clients.map(async (c) => {
         if (!c) return;
@@ -476,10 +737,19 @@ export class RedisCoordinator {
   }
 
   async close(): Promise<void> {
+    const hadSharedBus = Boolean(this.externalBus?.sharedKv);
+    this.externalBusUnsub?.();
+    this.externalBusUnsub = null;
+    this.externalBus = null;
+    this.clusterHandlers.clear();
     await this.closeClientsOnly();
-    this.memMeta.clear();
-    this.memMembers.clear();
-    this.memWaiting.clear();
+    if (!hadSharedBus) {
+      this.memMeta.clear();
+      this.memMembers.clear();
+      this.memWaiting.clear();
+      this.memRoomDocs.clear();
+      this.memPublicRooms.clear();
+    }
     this.memRateWindows.clear();
   }
 }

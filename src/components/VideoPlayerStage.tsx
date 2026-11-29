@@ -62,6 +62,8 @@ interface VideoPlayerStageProps {
   durationValid: boolean;
   mediaEnded: boolean;
   mediaError: string | null;
+  autoplayMuted?: boolean;
+  autoplayBlocked?: boolean;
   canControl: boolean;
   localFileUrl: string | null;
   theaterMode: boolean;
@@ -77,11 +79,14 @@ interface VideoPlayerStageProps {
   youtubeBridgeRef: React.MutableRefObject<ExternalPlayerBridge | null>;
   serverNow: () => number;
   onTogglePlayPause: () => void;
+  onResumeBlockedPlayback?: (unmute?: boolean) => void;
+  onClearAutoplayMuted?: () => void;
   onSeek: (targetSec: number) => void;
   onDragSeekStart: (targetSec: number) => void;
   onDragSeekMove: (targetSec: number) => void;
   onDragSeekEnd: (targetSec: number) => void;
   onMediaLoadedMetadata: (video: HTMLVideoElement) => void;
+  onMediaCanPlay?: (video: HTMLVideoElement) => void;
   onMediaDurationChange: (video: HTMLVideoElement) => void;
   onMediaTimeUpdate: (video: HTMLVideoElement) => void;
   onMediaProgress: (video: HTMLVideoElement) => void;
@@ -126,6 +131,8 @@ export function VideoPlayerStage({
   durationValid,
   mediaEnded,
   mediaError,
+  autoplayMuted = false,
+  autoplayBlocked = false,
   canControl,
   localFileUrl,
   theaterMode,
@@ -141,11 +148,14 @@ export function VideoPlayerStage({
   youtubeBridgeRef,
   serverNow,
   onTogglePlayPause,
+  onResumeBlockedPlayback,
+  onClearAutoplayMuted,
   onSeek,
   onDragSeekStart,
   onDragSeekMove,
   onDragSeekEnd,
   onMediaLoadedMetadata,
+  onMediaCanPlay,
   onMediaDurationChange,
   onMediaTimeUpdate,
   onMediaProgress,
@@ -212,6 +222,17 @@ export function VideoPlayerStage({
     setVolume(defaultVolume);
   }, [defaultVolume]);
 
+  useEffect(() => {
+    setVideoLoading(false);
+    onMediaError('');
+  }, [onMediaError, rawVideoUrl]);
+
+  useEffect(() => {
+    if (autoplayMuted) {
+      setMuted(true);
+    }
+  }, [autoplayMuted]);
+
   // Play optional subtle chime on incoming floating reaction
   useEffect(() => {
     const latest = floatingReactions[floatingReactions.length - 1];
@@ -252,7 +273,11 @@ export function VideoPlayerStage({
         v.setSinkId(sinkId).catch(() => {});
       }
     }
-  }, [loopPlayback, muted, snapshot?.settings.repeatMode, speakerDeviceId, videoRef, volume]);
+    if (youtubeId && youtubeBridgeRef.current) {
+      youtubeBridgeRef.current.setVolume?.(volume);
+      youtubeBridgeRef.current.setMuted?.(muted);
+    }
+  }, [isHtml5Video, loopPlayback, muted, rawVideoUrl, snapshot?.settings.repeatMode, speakerDeviceId, videoRef, volume, youtubeBridgeRef, youtubeId]);
 
   useEffect(() => {
     if (!shortcutsEnabled) return;
@@ -270,7 +295,11 @@ export function VideoPlayerStage({
       const key = e.key.toLowerCase();
       if (key === 'm') {
         e.preventDefault();
-        setMuted((m) => !m);
+        setMuted((m) => {
+          const next = !m;
+          if (!next) onClearAutoplayMuted?.();
+          return next;
+        });
       } else if (key === 'f') {
         e.preventDefault();
         void handleToggleFullscreen();
@@ -311,6 +340,12 @@ export function VideoPlayerStage({
       },
       setRate: (rate: number) => {
         postYt('setPlaybackRate', [rate]);
+      },
+      setVolume: (vol: number) => {
+        postYt('setVolume', [Math.round(clampNumber(vol, 0, 1) * 100)]);
+      },
+      setMuted: (isMuted: boolean) => {
+        postYt(isMuted ? 'mute' : 'unMute');
       },
       getCurrentTime: () => ytCurrentTimeRef.current,
       isPaused: () => ytPausedRef.current,
@@ -471,11 +506,23 @@ export function VideoPlayerStage({
       {youtubeId ? (
         <iframe
           ref={ytIframeRef}
-          src={`https://www.youtube.com/embed/${youtubeId}?enablejsapi=1&rel=0&modestbranding=1&playsinline=1`}
+          src={`https://www.youtube.com/embed/${youtubeId}?enablejsapi=1&controls=0&disablekb=1&fs=0&iv_load_policy=3&rel=0&modestbranding=1&playsinline=1`}
           title={snapshot?.state.videoTitle || 'Synchronized YouTube Video'}
           allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
           allowFullScreen
-          onLoad={() => setVideoLoading(false)}
+          onLoad={() => {
+            setVideoLoading(false);
+            ytIframeRef.current?.contentWindow?.postMessage(
+              JSON.stringify({ event: 'listening', id: 1 }),
+              '*'
+            );
+            youtubeBridgeRef.current?.setVolume?.(volume);
+            youtubeBridgeRef.current?.setMuted?.(muted);
+            if (snapshot && !snapshot.state.paused) {
+              youtubeBridgeRef.current?.seekTo(currentTimeSec);
+              youtubeBridgeRef.current?.play();
+            }
+          }}
           className="absolute inset-0 w-full h-full border-0"
         />
       ) : isHtml5Video ? (
@@ -485,13 +532,32 @@ export function VideoPlayerStage({
           preload="auto"
           playsInline
           loop={loopPlayback || snapshot?.settings.repeatMode === 'one'}
-          className="absolute inset-0 w-full h-full object-contain bg-black"
-          onLoadStart={() => setVideoLoading(true)}
+          className="absolute inset-0 w-full h-full object-contain bg-black cursor-pointer"
+          onClick={() => {
+            if (autoplayBlocked) {
+              onResumeBlockedPlayback?.(true);
+              return;
+            }
+            if (autoplayMuted) {
+              setMuted(false);
+              onClearAutoplayMuted?.();
+              return;
+            }
+            if (canControl) {
+              onTogglePlayPause();
+            }
+          }}
+          onLoadStart={() => {
+            if (videoRef.current && videoRef.current.readyState < 3) {
+              setVideoLoading(true);
+            }
+          }}
           onLoadedData={() => setVideoLoading(false)}
-          onCanPlay={() => {
+          onCanPlay={(e) => {
             setVideoLoading(false);
-            if (!localFileUrl && videoRef.current) {
-              onSendWsBuffering(false, videoRef.current.currentTime ?? 0);
+            onMediaCanPlay?.(e.currentTarget);
+            if (!localFileUrl) {
+              onSendWsBuffering(false, e.currentTarget.currentTime ?? 0);
             }
           }}
           onLoadedMetadata={(e) => {
@@ -522,15 +588,21 @@ export function VideoPlayerStage({
           onPlay={(e) => {
             onMediaPlay(e.currentTarget);
             if (isApplyingRemote() || !canControl || localFileUrl) return;
+            if (snapshot && !snapshot.state.paused) return;
             onSendWsPlay(e.currentTarget.currentTime ?? 0);
           }}
           onPause={(e) => {
+            setVideoLoading(false);
             onMediaPause(e.currentTarget);
             if (isApplyingRemote() || !canControl || localFileUrl || e.currentTarget.ended) return;
+            if (snapshot && snapshot.state.paused) return;
             onSendWsPause(e.currentTarget.currentTime ?? 0);
           }}
           onSeeking={(e) => onMediaSeeking(e.currentTarget)}
-          onSeeked={(e) => onMediaSeeked(e.currentTarget)}
+          onSeeked={(e) => {
+            if (e.currentTarget.readyState >= 2) setVideoLoading(false);
+            onMediaSeeked(e.currentTarget);
+          }}
           onWaiting={() => {
             setVideoLoading(true);
             if (!localFileUrl) onSendWsBuffering(true, videoRef.current?.currentTime ?? 0);
@@ -540,6 +612,7 @@ export function VideoPlayerStage({
             onMediaPlay(e.currentTarget);
             if (!localFileUrl) onSendWsBuffering(false, e.currentTarget.currentTime ?? 0);
           }}
+          onAbort={() => setVideoLoading(false)}
           onRateChange={(e) => {
             if (isApplyingRemote() || !canControl || localFileUrl) return;
             const nextRate = e.currentTarget.playbackRate;
@@ -684,6 +757,20 @@ export function VideoPlayerStage({
             </div>
           )}
 
+          {autoplayMuted && isHtml5Video && !isPaused && (
+            <button
+              type="button"
+              onClick={() => {
+                setMuted(false);
+                onClearAutoplayMuted?.();
+              }}
+              className="inline-flex items-center gap-1.5 rounded-[10px] px-2.5 py-1 text-[12px] font-medium bg-[#3B82F6]/25 border border-[#3B82F6]/45 text-white hover:bg-[#3B82F6]/40 backdrop-blur-md cursor-pointer"
+            >
+              <VolumeX className="w-3.5 h-3.5 text-amber-300 shrink-0" aria-hidden="true" />
+              <span>Muted by autoplay · Click to unmute</span>
+            </button>
+          )}
+
           {phase === 'reconnecting' && (
             <div className="inline-flex items-center gap-1.5 rounded-[10px] px-2.5 py-1 text-[12px] font-medium bg-rose-500/20 border border-rose-400/35 text-rose-100 backdrop-blur-md">
               <WifiOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -761,14 +848,32 @@ export function VideoPlayerStage({
         </div>
       )}
 
-      {/* Center Play Overlay Button (when paused & html5 stream active) */}
-      {isHtml5Video && isPaused && (
+      {/* Center Play Overlay Button (when paused or browser blocked autoplay) */}
+      {isHtml5Video && (isPaused || autoplayBlocked) && !mediaError && (
         <button
           type="button"
-          disabled={!canControl}
-          onClick={onTogglePlayPause}
-          aria-label={canControl ? 'Play video for everyone' : 'Only the host can play'}
-          title={canControl ? 'Play (Space)' : 'Host-only playback'}
+          disabled={!autoplayBlocked && !canControl}
+          onClick={() => {
+            if (autoplayBlocked) {
+              onResumeBlockedPlayback?.(true);
+            } else {
+              onTogglePlayPause();
+            }
+          }}
+          aria-label={
+            autoplayBlocked
+              ? 'Click to start synchronized playback'
+              : canControl
+                ? 'Play video for everyone'
+                : 'Only the host can play'
+          }
+          title={
+            autoplayBlocked
+              ? 'Click to start playback'
+              : canControl
+                ? 'Play (Space)'
+                : 'Host-only playback'
+          }
           className="absolute inset-0 z-10 m-auto w-16 h-16 rounded-full bg-[#3B82F6]/90 hover:bg-[#3B82F6] text-white flex items-center justify-center shadow-xl transition-transform hover:scale-105 cursor-pointer disabled:opacity-45"
         >
           <Play className="w-7 h-7 fill-current ml-0.5" aria-hidden="true" />
@@ -951,7 +1056,13 @@ export function VideoPlayerStage({
             <div className="flex items-center gap-1 group/vol">
               <button
                 type="button"
-                onClick={() => setMuted((m) => !m)}
+                onClick={() => {
+                  setMuted((m) => {
+                    const next = !m;
+                    if (!next) onClearAutoplayMuted?.();
+                    return next;
+                  });
+                }}
                 aria-label={muted || volume === 0 ? 'Unmute audio' : 'Mute audio'}
                 title={muted || volume === 0 ? 'Unmute (M)' : 'Mute (M)'}
                 className="w-9 h-9 rounded-[10px] hover:bg-white/15 flex items-center justify-center transition-colors cursor-pointer"
@@ -972,7 +1083,10 @@ export function VideoPlayerStage({
                 onChange={(e) => {
                   const v = parseFloat(e.target.value);
                   setVolume(v);
-                  if (v > 0 && muted) setMuted(false);
+                  if (v > 0 && muted) {
+                    setMuted(false);
+                    onClearAutoplayMuted?.();
+                  }
                 }}
                 className="w-16 hidden sm:block accent-[#3B82F6] cursor-pointer h-1"
               />

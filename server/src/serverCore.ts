@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import type http from 'node:http';
 import path from 'node:path';
@@ -5,7 +6,11 @@ import type { Express, Request } from 'express';
 import express from 'express';
 import { Server as SocketIOServer, type Socket } from 'socket.io';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
-import { issueInviteToken } from './auth.js';
+import {
+  extractBearerToken,
+  issueInviteToken,
+  validateProductionAuthConfig,
+} from './auth.js';
 import {
   buildExtensionDist,
   getChromeWebStoreConfigStatus,
@@ -20,7 +25,7 @@ import { ClientMessageSchema, createOriginChecker } from './protocol.js';
 import { RoomManager, type ClientTransport } from './rooms.js';
 import { createLiveKitVoiceToken, getVoiceRoutingPolicy } from './sfu.js';
 import { MongoPersistenceStore } from './store/mongoStore.js';
-import { RedisCoordinator } from './store/redisStore.js';
+import { type ClusterBusBridge, RedisCoordinator } from './store/redisStore.js';
 
 export { createOriginChecker };
 
@@ -35,6 +40,7 @@ export interface AttachBackendOptions {
   allowSameHostOrigin?: boolean;
   redisUrl?: string;
   mongoUri?: string;
+  clusterBus?: ClusterBusBridge;
 }
 
 const CANONICAL_TO_PROTOCOL_TYPE: Record<string, string> = {
@@ -66,11 +72,49 @@ export function attachStudySyncBackend(
   readyPromise: Promise<void>;
   cleanup: () => void;
 } {
+  validateProductionAuthConfig();
+
   const redis = new RedisCoordinator();
+  if (options?.clusterBus) {
+    redis.attachClusterBridge(options.clusterBus);
+  }
   const mongo = new MongoPersistenceStore();
   const metrics = new MetricsCollector();
   const rooms = new RoomManager({ redis, mongo, metrics });
   const isOriginAllowed = createOriginChecker(options?.allowSameHostOrigin ?? true);
+
+  function getRemoteIp(req: Pick<http.IncomingMessage, 'headers' | 'socket'>): string {
+    const remote = req.socket?.remoteAddress ?? 'unknown';
+    return remote.replace(/^::ffff:/, '');
+  }
+
+  function safeTokenEquals(a: string, b: string): boolean {
+    const ba = Buffer.from(a);
+    const bb = Buffer.from(b);
+    if (ba.length !== bb.length) return false;
+    return crypto.timingSafeEqual(ba, bb);
+  }
+
+  function isMetricsAuthorized(req: Request): boolean {
+    if (process.env.NODE_ENV !== 'production') return true;
+    const configuredToken = process.env.METRICS_TOKEN?.trim();
+    const bearer = extractBearerToken(req.headers.authorization);
+    if (configuredToken) {
+      return Boolean(bearer && safeTokenEquals(bearer, configuredToken));
+    }
+    if (req.headers['x-forwarded-for']) {
+      return false;
+    }
+    const ip = getRemoteIp(req);
+    return ip === '127.0.0.1' || ip === '::1';
+  }
+
+  function isExtensionAdminAuthorized(req: Request): boolean {
+    if (process.env.NODE_ENV !== 'production') return true;
+    const adminToken = process.env.EXTENSION_ADMIN_TOKEN?.trim();
+    const bearer = extractBearerToken(req.headers.authorization);
+    return Boolean(adminToken && bearer && safeTokenEquals(bearer, adminToken));
+  }
 
   app.use(express.json({ limit: '16kb' }));
 
@@ -84,6 +128,21 @@ export function attachStudySyncBackend(
     }
     if (req.method === 'OPTIONS') {
       res.status(204).end();
+      return;
+    }
+    next();
+  });
+
+  const apiRateLimitPerMin = Math.max(
+    10,
+    Number(process.env.API_RATE_LIMIT_PER_MIN) || 120
+  );
+  app.use('/api', async (req, res, next) => {
+    const ip = getRemoteIp(req);
+    const allowed = await redis.checkRateLimit(`http:${ip}`, apiRateLimitPerMin, 60_000);
+    if (!allowed) {
+      res.setHeader('Retry-After', '60');
+      res.status(429).json({ error: 'Too many requests. Please slow down.' });
       return;
     }
     next();
@@ -105,7 +164,13 @@ export function attachStudySyncBackend(
     pingTimeout: 20_000,
     transports: ['websocket', 'polling'],
     cors: {
-      origin: true,
+      origin: (origin, callback) => {
+        if (!origin) {
+          callback(null, true);
+          return;
+        }
+        callback(null, isOriginAllowed(origin, undefined, { requireOrigin: false }));
+      },
       credentials: true,
     },
     allowRequest: (req, callback) => {
@@ -204,6 +269,23 @@ export function attachStudySyncBackend(
             message: 'Too many messages per second.',
           });
           ack?.({ ok: false, code: 'RATE_LIMITED', error: 'Too many messages per second.' });
+          return;
+        }
+      }
+
+      if (parsed.data.type === 'join') {
+        const ip = getRemoteIp(socket.request);
+        const joinLimit =
+          Number(process.env.WS_JOIN_RATE_LIMIT_PER_MIN) ||
+          (process.env.NODE_ENV === 'production' ? 60 : 500);
+        const joinAllowed = await redis.checkRateLimit(`wsjoin:${ip}`, joinLimit, 60_000);
+        if (!joinAllowed) {
+          metrics.recordError();
+          transport.send('ERROR', 'error', {
+            code: 'RATE_LIMITED',
+            message: 'Too many room join requests. Please wait a moment.',
+          });
+          ack?.({ ok: false, code: 'RATE_LIMITED', error: 'Too many room join requests.' });
           return;
         }
       }
@@ -367,6 +449,25 @@ export function attachStudySyncBackend(
         }
       }
 
+      if (parsed.data.type === 'join') {
+        const ip = getRemoteIp(req);
+        const joinLimit =
+          Number(process.env.WS_JOIN_RATE_LIMIT_PER_MIN) ||
+          (process.env.NODE_ENV === 'production' ? 60 : 500);
+        const joinAllowed = await redis.checkRateLimit(`wsjoin:${ip}`, joinLimit, 60_000);
+        if (!joinAllowed) {
+          metrics.recordError();
+          ws.send(
+            JSON.stringify({
+              type: 'error',
+              code: 'RATE_LIMITED',
+              message: 'Too many room join requests. Please wait a moment.',
+            })
+          );
+          return;
+        }
+      }
+
       await rooms.handleMessage(transport, parsed.data);
     });
 
@@ -410,7 +511,11 @@ export function attachStudySyncBackend(
     });
   });
 
-  app.get('/metrics', (_req, res) => {
+  app.get('/metrics', (req, res) => {
+    if (!isMetricsAuthorized(req)) {
+      res.status(403).json({ error: 'Forbidden: metrics endpoint restricted.' });
+      return;
+    }
     const stats = rooms.getRoomStats();
     const snap = metrics.snapshot({
       activeRooms: stats.activeRooms,
@@ -425,7 +530,7 @@ export function attachStudySyncBackend(
       mongoLatencyMs: mongo.getLatencyMs(),
       sfuMode: getVoiceRoutingPolicy().mode,
     });
-    if (_req.query.format === 'prometheus') {
+    if (req.query.format === 'prometheus') {
       res.setHeader('Content-Type', 'text/plain; version=0.0.4');
       res.send(metrics.toPrometheus(snap));
       return;
@@ -433,14 +538,21 @@ export function attachStudySyncBackend(
     res.json(snap);
   });
 
-  app.get('/api/rooms/public', (_req, res) => {
-    res.json({ rooms: rooms.getPublicRooms() });
+  app.get('/api/rooms/public', async (_req, res) => {
+    const publicRooms = await rooms.getPublicRoomsAsync();
+    res.json({ rooms: publicRooms });
   });
 
   app.get('/api/rooms/:code/messages', async (req, res) => {
     const code = String(req.params.code || '').toUpperCase();
     if (!/^[A-Z0-9]{6}$/.test(code)) {
       res.status(400).json({ error: 'Invalid room code format.' });
+      return;
+    }
+    const token = extractBearerToken(req.headers.authorization);
+    const member = token ? await rooms.getMemberSessionAsync(code, token) : null;
+    if (!member) {
+      res.status(401).json({ error: 'Valid room session required to read room chat history.' });
       return;
     }
     const beforeRaw = req.query.before ? Number(req.query.before) : undefined;
@@ -451,17 +563,16 @@ export function attachStudySyncBackend(
     res.json(page);
   });
 
-  app.post('/api/rooms/:code/invite', (req, res) => {
+  app.post('/api/rooms/:code/invite', async (req, res) => {
     const code = String(req.params.code || '').toUpperCase();
     if (!/^[A-Z0-9]{6}$/.test(code)) {
       res.status(400).json({ error: 'Invalid room code format.' });
       return;
     }
-    const authHeader = req.headers.authorization;
     const token =
-      (authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '') ||
+      extractBearerToken(req.headers.authorization) ??
       String((req.body as { sessionToken?: string })?.sessionToken ?? '');
-    const member = token ? rooms.getMemberSession(code, token) : null;
+    const member = token ? await rooms.getMemberSessionAsync(code, token) : null;
     if (!member) {
       res.status(401).json({ error: 'Valid room session required to mint invite links.' });
       return;
@@ -476,11 +587,10 @@ export function attachStudySyncBackend(
       res.status(400).json({ error: 'Invalid room code format.' });
       return;
     }
-    const authHeader = req.headers.authorization;
     const token =
-      (authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '') ||
+      extractBearerToken(req.headers.authorization) ??
       String((req.body as { sessionToken?: string })?.sessionToken ?? '');
-    const member = token ? rooms.getMemberSession(code, token) : null;
+    const member = token ? await rooms.getMemberSessionAsync(code, token) : null;
     if (!member) {
       res.status(401).json({ error: 'Valid room session required for voice token.' });
       return;
@@ -494,13 +604,19 @@ export function attachStudySyncBackend(
     res.json(voiceConfig);
   });
 
-  app.get('/api/rooms/:code/summary', (req, res) => {
+  app.get('/api/rooms/:code/summary', async (req, res) => {
     const code = String(req.params.code || '').toUpperCase();
     if (!/^[A-Z0-9]{6}$/.test(code)) {
       res.status(400).json({ error: 'Invalid room code format.' });
       return;
     }
-    const summary = rooms.getRoomSummaryData(code);
+    const token = extractBearerToken(req.headers.authorization);
+    const member = token ? await rooms.getMemberSessionAsync(code, token) : null;
+    if (!member) {
+      res.status(401).json({ error: 'Valid room session required to access room summary.' });
+      return;
+    }
+    const summary = await rooms.getRoomSummaryDataAsync(code);
     if (!summary) {
       res.status(404).json({ error: 'No summary available for this room yet.' });
       return;
@@ -510,10 +626,17 @@ export function attachStudySyncBackend(
 
   let pendingExtensionBuild: Promise<void> | null = null;
 
-  function resolveRequestExtensionWsUrl(req: Request): string {
-    const explicit = typeof req.query.ws === 'string' ? req.query.ws.trim() : '';
+  function resolveRequestExtensionWsUrl(req: Request, allowExplicitOverride = false): string {
+    const explicit =
+      allowExplicitOverride && typeof req.query.ws === 'string' ? req.query.ws.trim() : '';
     if (explicit) {
       return normalizeExtensionWsUrl(explicit);
+    }
+    if (process.env.EXTENSION_WS_URL?.trim()) {
+      return normalizeExtensionWsUrl(process.env.EXTENSION_WS_URL);
+    }
+    if (process.env.APP_URL?.trim()) {
+      return normalizeExtensionWsUrl(process.env.APP_URL);
     }
     const forwardedProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http')
       .split(',')[0]
@@ -530,6 +653,9 @@ export function attachStudySyncBackend(
     const dirs = resolveExtensionDirs();
     const manifestExists = fs.existsSync(path.join(dirs.distDir, 'manifest.json'));
     if (rebuild || !manifestExists) {
+      if (process.env.NODE_ENV === 'production' && !manifestExists) {
+        throw new Error('Prebuilt extension bundle missing in production.');
+      }
       if (!pendingExtensionBuild) {
         pendingExtensionBuild = buildExtensionDist({ defaultServerUrl })
           .then(() => undefined)
@@ -544,9 +670,17 @@ export function attachStudySyncBackend(
 
   app.get('/api/extension/status', async (req, res) => {
     try {
-      const rebuild = req.query.rebuild === '1' || req.query.rebuild === 'true';
-      const defaultWsUrl = resolveRequestExtensionWsUrl(req);
-      const validation = await ensureBuiltExtension(rebuild, defaultWsUrl);
+      const requestedRebuild = req.query.rebuild === '1' || req.query.rebuild === 'true';
+      const hasWsOverride = typeof req.query.ws === 'string' && req.query.ws.trim().length > 0;
+      const adminOk = isExtensionAdminAuthorized(req);
+      if ((requestedRebuild || hasWsOverride) && !adminOk) {
+        res.status(403).json({
+          error: 'Extension rebuild and custom WebSocket overrides are disabled in production.',
+        });
+        return;
+      }
+      const defaultWsUrl = resolveRequestExtensionWsUrl(req, adminOk);
+      const validation = await ensureBuiltExtension(requestedRebuild && adminOk, defaultWsUrl);
       const cws = getChromeWebStoreConfigStatus();
       res.json({
         manifest: validation.manifest,
@@ -572,9 +706,17 @@ export function attachStudySyncBackend(
 
   app.get('/api/extension/package.zip', async (req, res) => {
     try {
-      const rebuild = req.query.rebuild === '1' || req.query.rebuild === 'true';
-      const defaultServerUrl = resolveRequestExtensionWsUrl(req);
-      await ensureBuiltExtension(rebuild, defaultServerUrl);
+      const requestedRebuild = req.query.rebuild === '1' || req.query.rebuild === 'true';
+      const hasWsOverride = typeof req.query.ws === 'string' && req.query.ws.trim().length > 0;
+      const adminOk = isExtensionAdminAuthorized(req);
+      if ((requestedRebuild || hasWsOverride) && !adminOk) {
+        res.status(403).json({
+          error: 'Extension rebuild and custom WebSocket overrides are disabled in production.',
+        });
+        return;
+      }
+      const defaultServerUrl = resolveRequestExtensionWsUrl(req, adminOk);
+      await ensureBuiltExtension(requestedRebuild && adminOk, defaultServerUrl);
       const artifact = await packageExtensionZip({
         defaultServerUrl,
         rebuild: false,
@@ -632,6 +774,7 @@ export function attachStudySyncBackend(
     clearInterval(heartbeatTimer);
     clearInterval(sweepTimer);
     clearInterval(storePingTimer);
+    rooms.destroy();
     void io.close();
     for (const client of wss.clients) {
       try {

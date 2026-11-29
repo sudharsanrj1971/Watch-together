@@ -7,7 +7,7 @@ import { defineConfig } from 'vite';
 
 function buildContentAndCopyManifest() {
   return {
-    name: 'studysync-extension-postbuild',
+    name: 'watch-together-extension-postbuild',
     async closeBundle() {
       const distDir = path.resolve(import.meta.dirname, 'dist');
       const manifestSrc = path.resolve(import.meta.dirname, 'manifest.json');
@@ -15,7 +15,6 @@ function buildContentAndCopyManifest() {
         fs.copyFileSync(manifestSrc, path.join(distDir, 'manifest.json'));
       }
 
-      // Bundle content script as a standalone IIFE (Chrome MV3 content_scripts cannot use ES imports)
       await esbuild({
         entryPoints: [path.resolve(import.meta.dirname, 'src/content/index.ts')],
         bundle: true,
@@ -49,7 +48,6 @@ export default defineConfig({
     rollupOptions: {
       input: {
         sidepanel: path.resolve(import.meta.dirname, 'sidepanel.html'),
-        offscreen: path.resolve(import.meta.dirname, 'offscreen.html'),
         background: path.resolve(import.meta.dirname, 'src/background/index.ts'),
       },
       output: {

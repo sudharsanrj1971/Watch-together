@@ -52,6 +52,12 @@ import {
   computeBufferedRanges,
   isValidDuration,
 } from '../utils/timeline.ts';
+import {
+  canSeekHtml5Video,
+  playHtml5WithAutoplayFallback,
+  resolvePlayerMode,
+  shouldSeekVideo,
+} from '../utils/playbackController.ts';
 
 const SEEK_DRAG_THROTTLE_MS = 120;
 
@@ -89,6 +95,8 @@ export interface ExternalPlayerBridge {
   pause: () => void;
   seekTo: (sec: number) => void;
   setRate: (rate: number) => void;
+  setVolume?: (volume: number) => void;
+  setMuted?: (muted: boolean) => void;
   getCurrentTime: () => number;
   isPaused: () => boolean;
 }
@@ -150,11 +158,21 @@ export function useStudySyncClient({
   const [bufferedRanges, setBufferedRanges] = useState<BufferedSegmentPct[]>([]);
   const [mediaEnded, setMediaEnded] = useState(false);
   const [mediaError, setMediaError] = useState<string | null>(null);
+  const [autoplayMuted, setAutoplayMuted] = useState(false);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [typingUsers, setTypingUsers] = useState<TypingUser[]>([]);
   const [floatingReactions, setFloatingReactions] = useState<FloatingReaction[]>([]);
   const [activeCelebration, setActiveCelebration] = useState<CelebrationBurst | null>(null);
   const [notifications, setNotifications] = useState<RoomNotification[]>([]);
+
+  const hasExternalVideoRef = useRef(hasExternalVideo);
+  hasExternalVideoRef.current = hasExternalVideo;
+  const isYouTubeRef = useRef(isYouTube);
+  isYouTubeRef.current = isYouTube;
+  const defaultDurationSecRef = useRef(defaultDurationSec);
+  defaultDurationSecRef.current = defaultDurationSec;
+  const autoplayBlockedRef = useRef(false);
 
   const socketRef = useRef<Socket | null>(null);
   const clockRef = useRef(new ClockSyncManager({ initialRounds: 8, keepBestCount: 5, emaAlpha: 0.25 }));
@@ -177,6 +195,7 @@ export function useStudySyncClient({
     null
   );
   const roomCreatedFlagRef = useRef(false);
+  const playAttemptInFlightRef = useRef(false);
 
   const virtualTimeRef = useRef(0);
   const virtualLastTickRef = useRef(performance.now());
@@ -209,6 +228,15 @@ export function useStudySyncClient({
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
+  }, []);
+
+  const setAutoplayBlockedState = useCallback((blocked: boolean) => {
+    autoplayBlockedRef.current = blocked;
+    setAutoplayBlocked(blocked);
+  }, []);
+
+  const clearAutoplayMuted = useCallback(() => {
+    setAutoplayMuted(false);
   }, []);
 
   const pushNotification = useCallback((text: string) => {
@@ -396,9 +424,12 @@ export function useStudySyncClient({
 
     const tick = (now: number) => {
       const snap = snapshotRef.current;
-      const yt = isYouTube ? youtubeBridgeRef?.current : null;
+      const mode = resolvePlayerMode({
+        isYouTube: isYouTubeRef.current,
+        hasExternalVideo: hasExternalVideoRef.current,
+      });
 
-      if (hasExternalVideo) {
+      if (mode === 'html5') {
         const v = videoRef.current;
         if (!v || v.paused || v.ended) {
           progressRafRef.current = null;
@@ -420,8 +451,9 @@ export function useStudySyncClient({
         return;
       }
 
-      if (yt) {
-        if (snap?.state.paused || yt.isPaused()) {
+      if (mode === 'youtube') {
+        const yt = youtubeBridgeRef?.current;
+        if (!yt || snap?.state.paused || yt.isPaused()) {
           progressRafRef.current = null;
           return;
         }
@@ -439,7 +471,7 @@ export function useStudySyncClient({
 
       const dtSec = Math.max(0, (now - virtualLastTickRef.current) / 1000);
       virtualLastTickRef.current = now;
-      const dur = snap.state.durationSec || defaultDurationSec;
+      const dur = snap.state.durationSec || defaultDurationSecRef.current;
       virtualTimeRef.current = Math.min(dur, virtualTimeRef.current + dtSec * virtualRateRef.current);
       if (!isLocalDraggingRef.current) {
         setCurrentTimeSec(virtualTimeRef.current);
@@ -450,7 +482,54 @@ export function useStudySyncClient({
 
     virtualLastTickRef.current = performance.now();
     progressRafRef.current = requestAnimationFrame(tick);
-  }, [defaultDurationSec, hasExternalVideo, isYouTube, stopProgressRaf, videoRef, youtubeBridgeRef]);
+  }, [stopProgressRaf, videoRef, youtubeBridgeRef]);
+
+  const attemptHtml5Play = useCallback(
+    async (video: HTMLVideoElement, targetPositionSec?: number) => {
+      if (playAttemptInFlightRef.current) return;
+      playAttemptInFlightRef.current = true;
+      try {
+        const snap = snapshotRef.current;
+        const rate = snap?.state.playbackRate ?? virtualRateRef.current;
+        if (Number.isFinite(rate) && rate > 0 && Math.abs(video.playbackRate - rate) > 0.01) {
+          video.playbackRate = rate;
+        }
+        if (
+          typeof targetPositionSec === 'number' &&
+          !isLocalDraggingRef.current &&
+          canSeekHtml5Video(video) &&
+          shouldSeekVideo(video.currentTime, targetPositionSec, 0.25)
+        ) {
+          const maxDur = isValidDuration(video.duration) ? video.duration : targetPositionSec;
+          beginRemoteSuppression(createActionId(), 400);
+          video.currentTime = clampNumber(targetPositionSec, 0, maxDur);
+        }
+
+        beginRemoteSuppression(createActionId(), 450);
+        await playHtml5WithAutoplayFallback(video, {
+          onUnmutedPlayStarted: () => {
+            setAutoplayBlockedState(false);
+            setAutoplayMuted(false);
+            startProgressRaf();
+          },
+          onMutedFallbackStarted: () => {
+            setAutoplayBlockedState(false);
+            setAutoplayMuted(true);
+            showToast('Audio muted by browser autoplay — click player to unmute');
+            startProgressRaf();
+          },
+          onAutoplayBlocked: () => {
+            setAutoplayBlockedState(true);
+            stopProgressRaf();
+            showToast('Click video once to allow browser playback');
+          },
+        });
+      } finally {
+        playAttemptInFlightRef.current = false;
+      }
+    },
+    [beginRemoteSuppression, setAutoplayBlockedState, showToast, startProgressRaf, stopProgressRaf]
+  );
 
   const applyPlaybackCommand = useCallback(
     (
@@ -458,7 +537,11 @@ export function useStudySyncClient({
       opts: { position?: number; executeAt?: number; rate?: number; actionId: string }
     ) => {
       const video = videoRef.current;
-      const yt = isYouTube ? youtubeBridgeRef?.current : null;
+      const mode = resolvePlayerMode({
+        isYouTube: isYouTubeRef.current,
+        hasExternalVideo: hasExternalVideoRef.current,
+      });
+      const yt = mode === 'youtube' ? youtubeBridgeRef?.current : null;
       const getServerNow = () => clockRef.current.serverNow();
 
       if (command === 'rate' && typeof opts.rate === 'number') {
@@ -466,7 +549,7 @@ export function useStudySyncClient({
         if (yt) {
           beginRemoteSuppression(opts.actionId);
           yt.setRate(opts.rate);
-        } else if (hasExternalVideo && video) {
+        } else if (mode === 'html5' && video) {
           beginRemoteSuppression(opts.actionId);
           video.playbackRate = opts.rate;
         }
@@ -476,6 +559,7 @@ export function useStudySyncClient({
       if (command === 'pause') {
         cancelScheduledRef.current?.();
         cancelScheduledRef.current = null;
+        setAutoplayBlockedState(false);
         stopProgressRaf();
         setMediaEnded(false);
         if (typeof opts.position === 'number') {
@@ -488,15 +572,17 @@ export function useStudySyncClient({
           beginRemoteSuppression(opts.actionId);
           yt.pause();
           if (typeof opts.position === 'number') yt.seekTo(opts.position);
-        } else if (hasExternalVideo && video) {
+        } else if (mode === 'html5' && video) {
           beginRemoteSuppression(opts.actionId);
           if (!video.paused) video.pause();
           if (
             typeof opts.position === 'number' &&
             !isLocalDraggingRef.current &&
-            Math.abs(video.currentTime - opts.position) > 0.05
+            canSeekHtml5Video(video) &&
+            shouldSeekVideo(video.currentTime, opts.position, 0.05)
           ) {
-            video.currentTime = opts.position;
+            const maxDur = isValidDuration(video.duration) ? video.duration : opts.position;
+            video.currentTime = clampNumber(opts.position, 0, maxDur);
           }
         }
         return;
@@ -512,13 +598,15 @@ export function useStudySyncClient({
           beginRemoteSuppression(opts.actionId);
           yt.seekTo(targetPos);
         } else if (
-          hasExternalVideo &&
+          mode === 'html5' &&
           video &&
           !isLocalDraggingRef.current &&
-          Math.abs(video.currentTime - targetPos) > 0.12
+          canSeekHtml5Video(video) &&
+          shouldSeekVideo(video.currentTime, targetPos, 0.12)
         ) {
           beginRemoteSuppression(opts.actionId);
-          video.currentTime = targetPos;
+          const maxDur = isValidDuration(video.duration) ? video.duration : targetPos;
+          video.currentTime = clampNumber(targetPos, 0, maxDur);
         }
 
         if (command === 'seek' && !isLocalDraggingRef.current) {
@@ -531,6 +619,12 @@ export function useStudySyncClient({
           const lateSec = curSnap?.state.paused ? 0 : Math.max(0, (getServerNow() - executeAt) / 1000);
           const rate = curSnap?.state.playbackRate ?? 1;
           const compensated = targetPos + lateSec * rate;
+          const activeMode = resolvePlayerMode({
+            isYouTube: isYouTubeRef.current,
+            hasExternalVideo: hasExternalVideoRef.current,
+          });
+          const activeVideo = videoRef.current;
+          const activeYt = activeMode === 'youtube' ? youtubeBridgeRef?.current : null;
 
           virtualTimeRef.current = compensated;
           virtualLastTickRef.current = performance.now();
@@ -538,50 +632,58 @@ export function useStudySyncClient({
             setCurrentTimeSec(compensated);
           }
 
-          if (yt) {
+          if (activeYt) {
             beginRemoteSuppression(opts.actionId);
-            if (Math.abs(yt.getCurrentTime() - compensated) > 0.4) {
-              yt.seekTo(compensated);
+            if (Math.abs(activeYt.getCurrentTime() - compensated) > 0.4) {
+              activeYt.seekTo(compensated);
             }
             if (command === 'play') {
-              yt.play();
+              activeYt.play();
               startProgressRaf();
             }
-          } else if (hasExternalVideo && video) {
+          } else if (activeMode === 'html5' && activeVideo) {
             beginRemoteSuppression(opts.actionId);
-            if (!isLocalDraggingRef.current && Math.abs(video.currentTime - compensated) > 0.08) {
-              video.currentTime = compensated;
+            if (Number.isFinite(rate) && rate > 0) {
+              activeVideo.playbackRate = rate;
+            }
+            if (
+              !isLocalDraggingRef.current &&
+              canSeekHtml5Video(activeVideo) &&
+              shouldSeekVideo(activeVideo.currentTime, compensated, 0.08)
+            ) {
+              const maxDur = isValidDuration(activeVideo.duration) ? activeVideo.duration : compensated;
+              activeVideo.currentTime = clampNumber(compensated, 0, maxDur);
             }
             if (command === 'play') {
-              if (video.paused) {
-                video
-                  .play()
-                  .then(() => startProgressRaf())
-                  .catch(() => {
-                    stopProgressRaf();
-                    showToast('Click video once to allow browser audio playback');
-                  });
+              if (activeVideo.paused) {
+                void attemptHtml5Play(activeVideo, compensated);
               } else {
                 startProgressRaf();
               }
             }
-          } else if (command === 'play') {
+          } else if (activeMode === 'virtual' && command === 'play') {
             startProgressRaf();
           }
         });
       }
     },
     [
+      attemptHtml5Play,
       beginRemoteSuppression,
-      hasExternalVideo,
-      isYouTube,
-      showToast,
+      setAutoplayBlockedState,
       startProgressRaf,
       stopProgressRaf,
       videoRef,
       youtubeBridgeRef,
     ]
   );
+
+  const applyPlaybackCommandRef = useRef(applyPlaybackCommand);
+  applyPlaybackCommandRef.current = applyPlaybackCommand;
+  const startProgressRafRef = useRef(startProgressRaf);
+  startProgressRafRef.current = startProgressRaf;
+  const stopProgressRafRef = useRef(stopProgressRaf);
+  stopProgressRafRef.current = stopProgressRaf;
 
   const openConnection = useCallback(
     (creds: NonNullable<typeof sessionCredsRef.current>) => {
@@ -595,6 +697,8 @@ export function useStudySyncClient({
       setLastError(null);
       setRoomFullNotice(null);
       setWaitingRoomState(null);
+      setAutoplayBlockedState(false);
+      setAutoplayMuted(false);
       updatePhase('connecting');
 
       const origin = normalizeSocketIoOrigin(creds.serverUrl);
@@ -629,7 +733,7 @@ export function useStudySyncClient({
           videoUrl: currentCreds.videoUrl ?? '',
           videoId: currentCreds.videoUrl || 'featured-party-stage',
           videoTitle: currentCreds.videoTitle || 'Movie Night · Big Buck Bunny',
-          durationSec: defaultDurationSec,
+          durationSec: defaultDurationSecRef.current,
         } satisfies ClientWireMessage);
       };
 
@@ -700,7 +804,7 @@ export function useStudySyncClient({
         updatePhase(clockRef.current.isCalibrated() ? 'connected' : 'calibrating');
 
         const v = videoRef.current;
-        if (hasExternalVideo && v && isValidDuration(v.duration)) {
+        if (hasExternalVideoRef.current && v && isValidDuration(v.duration)) {
           setDurationSec(v.duration);
           setDurationValid(true);
         } else if (isValidDuration(snap.state.durationSec)) {
@@ -713,11 +817,11 @@ export function useStudySyncClient({
 
         const expectedPos = computeExpectedPositionSec(snap.state, clockRef.current.serverNow());
         virtualRateRef.current = snap.state.playbackRate;
-        applyPlaybackCommand('rate', {
+        applyPlaybackCommandRef.current('rate', {
           rate: snap.state.playbackRate,
           actionId: createActionId(),
         });
-        applyPlaybackCommand(snap.state.paused ? 'pause' : 'play', {
+        applyPlaybackCommandRef.current(snap.state.paused ? 'pause' : 'play', {
           position: expectedPos,
           executeAt: clockRef.current.serverNow() + 60,
           actionId: createActionId(),
@@ -752,11 +856,11 @@ export function useStudySyncClient({
             typeof msg.expectedPosition === 'number'
               ? msg.expectedPosition
               : computeExpectedPositionSec(msg.state, clockRef.current.serverNow());
-          applyPlaybackCommand('rate', {
+          applyPlaybackCommandRef.current('rate', {
             rate: msg.state.playbackRate,
             actionId: createActionId(),
           });
-          applyPlaybackCommand(msg.state.paused ? 'pause' : 'play', {
+          applyPlaybackCommandRef.current(msg.state.paused ? 'pause' : 'play', {
             position: targetPos,
             executeAt: clockRef.current.serverNow() + 40,
             actionId: createActionId(),
@@ -821,13 +925,13 @@ export function useStudySyncClient({
           setSnapshot(next);
           isAdjustingRateRef.current = false;
           if (!echoGuardRef.current.hasSeenActionId(msg.actionId)) {
-            applyPlaybackCommand('play', {
+            applyPlaybackCommandRef.current('play', {
               position: msg.position,
               executeAt: msg.executeAt,
               actionId: msg.actionId,
             });
           } else {
-            startProgressRaf();
+            startProgressRafRef.current();
           }
           if (msg.actorName) {
             const notice = `${msg.actorName} resumed at ${formatTimestamp(msg.position)}`;
@@ -862,9 +966,9 @@ export function useStudySyncClient({
           setSnapshot(next);
           isAdjustingRateRef.current = false;
           if (!echoGuardRef.current.hasSeenActionId(msg.actionId)) {
-            applyPlaybackCommand('pause', { position: msg.position, actionId: msg.actionId });
+            applyPlaybackCommandRef.current('pause', { position: msg.position, actionId: msg.actionId });
           } else {
-            stopProgressRaf();
+            stopProgressRafRef.current();
           }
           if (msg.actorName) {
             const notice = `${msg.actorName} paused at ${formatTimestamp(msg.position)}`;
@@ -904,7 +1008,7 @@ export function useStudySyncClient({
           if (echoGuardRef.current.hasSeenActionId(msg.actionId)) return;
           if (isLocalDraggingRef.current) return;
 
-          applyPlaybackCommand(cur.state.paused ? 'seek' : 'play', {
+          applyPlaybackCommandRef.current(cur.state.paused ? 'seek' : 'play', {
             position: msg.position,
             executeAt: msg.executeAt,
             actionId: msg.actionId,
@@ -943,7 +1047,7 @@ export function useStudySyncClient({
           snapshotRef.current = next;
           setSnapshot(next);
           isAdjustingRateRef.current = false;
-          applyPlaybackCommand('rate', { rate: msg.rate, actionId: msg.actionId });
+          applyPlaybackCommandRef.current('rate', { rate: msg.rate, actionId: msg.actionId });
           if (msg.actorName) {
             const notice = `${msg.actorName} set speed to ${msg.rate}x`;
             showToast(notice);
@@ -970,9 +1074,9 @@ export function useStudySyncClient({
           snapshotRef.current = next;
           setSnapshot(next);
           if (msg.pausedByBuffering) {
-            applyPlaybackCommand('pause', { position: msg.position, actionId: createActionId() });
+            applyPlaybackCommandRef.current('pause', { position: msg.position, actionId: createActionId() });
           } else if (!msg.buffering && typeof msg.executeAt === 'number') {
-            applyPlaybackCommand('play', {
+            applyPlaybackCommandRef.current('play', {
               position: msg.position,
               executeAt: msg.executeAt,
               actionId: createActionId(),
@@ -1175,9 +1279,14 @@ export function useStudySyncClient({
         const next = { ...cur, state: msg.state };
         snapshotRef.current = next;
         setSnapshot(next);
+        setAutoplayBlockedState(false);
         virtualTimeRef.current = 0;
         setCurrentTimeSec(0);
-        applyPlaybackCommand(msg.state.paused ? 'pause' : 'play', {
+        applyPlaybackCommandRef.current('rate', {
+          rate: msg.state.playbackRate,
+          actionId: createActionId(),
+        });
+        applyPlaybackCommandRef.current(msg.state.paused ? 'pause' : 'play', {
           position: 0,
           executeAt: msg.state.anchorServerTime,
           actionId: createActionId(),
@@ -1265,24 +1374,53 @@ export function useStudySyncClient({
       socket.on('ROOM_LOCKED', handleRoomError);
     },
     [
-      applyPlaybackCommand,
       closeSocketSafely,
-      defaultDurationSec,
-      hasExternalVideo,
       pushNotification,
       refreshMetrics,
       runClockBurst,
       sendWs,
+      setAutoplayBlockedState,
       showToast,
       spawnFloatingReaction,
-      startProgressRaf,
-      stopProgressRaf,
       stopTimers,
       syncTypingList,
       updatePhase,
       videoRef,
     ]
   );
+
+  // Sync HTML5 video element whenever video URL mounts or paused state flips
+  useEffect(() => {
+    const snap = snapshotRef.current;
+    if (!hasExternalVideo || !snap) return;
+    const video = videoRef.current;
+    if (!video) return;
+
+    const rate = snap.state.playbackRate;
+    if (Number.isFinite(rate) && rate > 0 && Math.abs(video.playbackRate - rate) > 0.01) {
+      video.playbackRate = rate;
+    }
+
+    if (snap.state.paused) {
+      if (!video.paused) {
+        beginRemoteSuppression(createActionId(), 350);
+        video.pause();
+      }
+      return;
+    }
+
+    if (video.paused && !video.ended && video.readyState >= 2 && !autoplayBlockedRef.current) {
+      const expected = computeExpectedPositionSec(snap.state, clockRef.current.serverNow());
+      void attemptHtml5Play(video, expected);
+    }
+  }, [
+    attemptHtml5Play,
+    beginRemoteSuppression,
+    hasExternalVideo,
+    snapshot?.state.paused,
+    snapshot?.state.videoUrl,
+    videoRef,
+  ]);
 
   // 1000ms drift check & conditional progress RAF cleanup
   useEffect(() => {
@@ -1306,24 +1444,43 @@ export function useStudySyncClient({
 
       const expected = computeExpectedPositionSec(currentSnap.state, clockRef.current.serverNow());
       const video = videoRef.current;
-      const yt = isYouTube ? youtubeBridgeRef?.current : null;
-      const actual = yt
-        ? yt.getCurrentTime()
-        : hasExternalVideo && video
-          ? video.currentTime
-          : virtualTimeRef.current;
+      const mode = resolvePlayerMode({
+        isYouTube: isYouTubeRef.current,
+        hasExternalVideo: hasExternalVideoRef.current,
+      });
+      const yt = mode === 'youtube' ? youtubeBridgeRef?.current : null;
+
+      if (mode === 'html5' && !currentSnap.state.paused && video && video.paused && !video.ended) {
+        lastDriftMsRef.current = (video.currentTime - expected) * 1000;
+        if (video.readyState >= 2 && !autoplayBlockedRef.current) {
+          void attemptHtml5Play(video, expected);
+        }
+        refreshMetrics();
+        return;
+      }
+
+      const actual =
+        mode === 'youtube' && yt
+          ? yt.getCurrentTime()
+          : mode === 'html5' && video
+            ? video.currentTime
+            : virtualTimeRef.current;
       const isPaused =
         currentSnap.state.paused ||
-        (yt ? yt.isPaused() : hasExternalVideo && video ? video.paused : false);
-      const isBuffering = !yt && hasExternalVideo && video ? video.readyState < 3 : false;
-      const isSeeking = !yt && hasExternalVideo && video ? video.seeking : false;
+        (mode === 'youtube' && yt
+          ? yt.isPaused()
+          : mode === 'html5' && video
+            ? video.paused
+            : false);
+      const isBuffering = mode === 'html5' && video ? video.readyState < 3 : false;
+      const isSeeking = mode === 'html5' && video ? video.seeking : false;
 
       const decision = decideDriftCorrection({
         actualPositionSec: actual,
         expectedPositionSec: expected,
         targetPlaybackRate: currentSnap.state.playbackRate,
         currentPlaybackRate:
-          hasExternalVideo && video ? video.playbackRate : virtualRateRef.current,
+          mode === 'html5' && video ? video.playbackRate : virtualRateRef.current,
         isPaused,
         isBuffering,
         isSeeking,
@@ -1335,19 +1492,21 @@ export function useStudySyncClient({
 
       if (decision.action === 'adjust_rate' || decision.action === 'restore_rate') {
         virtualRateRef.current = decision.playbackRate;
-        if (!yt && hasExternalVideo && video) {
+        if (mode === 'html5' && video) {
           beginRemoteSuppression(createActionId(), 250);
           video.playbackRate = decision.playbackRate;
         }
       } else if (decision.action === 'hard_seek') {
         virtualTimeRef.current = decision.targetPositionSec;
         virtualRateRef.current = decision.playbackRate;
-        if (yt) {
+        if (mode === 'youtube' && yt) {
           beginRemoteSuppression(createActionId());
           yt.seekTo(decision.targetPositionSec);
-        } else if (hasExternalVideo && video) {
+        } else if (mode === 'html5' && video) {
           beginRemoteSuppression(createActionId());
-          video.currentTime = decision.targetPositionSec;
+          if (canSeekHtml5Video(video)) {
+            video.currentTime = decision.targetPositionSec;
+          }
           video.playbackRate = decision.playbackRate;
         }
       }
@@ -1370,6 +1529,7 @@ export function useStudySyncClient({
       clearInterval(driftTimer);
     };
   }, [
+    attemptHtml5Play,
     beginRemoteSuppression,
     hasExternalVideo,
     isYouTube,
@@ -1455,13 +1615,45 @@ export function useStudySyncClient({
     updatePhase('disconnected');
   }, [closeSocketSafely, sendWs, stopProgressRaf, stopTimers, updatePhase]);
 
+  const resumeBlockedPlayback = useCallback(
+    async (unmute = true) => {
+      const video = videoRef.current;
+      const snap = snapshotRef.current;
+      if (!video) return;
+      setAutoplayBlockedState(false);
+      if (unmute) {
+        video.muted = false;
+        setAutoplayMuted(false);
+      }
+      const expected = snap
+        ? computeExpectedPositionSec(snap.state, clockRef.current.serverNow())
+        : video.currentTime;
+      await attemptHtml5Play(video, expected);
+    },
+    [attemptHtml5Play, setAutoplayBlockedState, videoRef]
+  );
+
   const togglePlayPause = useCallback(() => {
     const snap = snapshotRef.current;
     if (!snap) return;
-    const yt = isYouTube ? youtubeBridgeRef?.current : null;
+    const mode = resolvePlayerMode({
+      isYouTube: isYouTubeRef.current,
+      hasExternalVideo: hasExternalVideoRef.current,
+    });
+    const yt = mode === 'youtube' ? youtubeBridgeRef?.current : null;
+    if (
+      !snap.state.paused &&
+      mode === 'html5' &&
+      videoRef.current?.paused &&
+      !videoRef.current.ended &&
+      autoplayBlockedRef.current
+    ) {
+      void resumeBlockedPlayback(true);
+      return;
+    }
     const pos = yt
       ? yt.getCurrentTime()
-      : hasExternalVideo && videoRef.current
+      : mode === 'html5' && videoRef.current
         ? videoRef.current.currentTime
         : virtualTimeRef.current;
     if (snap.state.paused) {
@@ -1469,29 +1661,33 @@ export function useStudySyncClient({
     } else {
       sendWs({ type: 'pause', position: pos, actionId: createActionId(), version: snap.state.version });
     }
-  }, [hasExternalVideo, isYouTube, sendWs, videoRef, youtubeBridgeRef]);
+  }, [resumeBlockedPlayback, sendWs, videoRef, youtubeBridgeRef]);
 
   const pauseRoom = useCallback(() => {
     const snap = snapshotRef.current;
     if (!snap || snap.state.paused) return;
-    const yt = isYouTube ? youtubeBridgeRef?.current : null;
+    const mode = resolvePlayerMode({
+      isYouTube: isYouTubeRef.current,
+      hasExternalVideo: hasExternalVideoRef.current,
+    });
+    const yt = mode === 'youtube' ? youtubeBridgeRef?.current : null;
     const pos = yt
       ? yt.getCurrentTime()
-      : hasExternalVideo && videoRef.current
+      : mode === 'html5' && videoRef.current
         ? videoRef.current.currentTime
         : virtualTimeRef.current;
     sendWs({ type: 'pause', position: pos, actionId: createActionId(), version: snap.state.version });
-  }, [hasExternalVideo, isYouTube, sendWs, videoRef, youtubeBridgeRef]);
+  }, [sendWs, videoRef, youtubeBridgeRef]);
 
   const getEffectiveDurationSec = useCallback(() => {
     const v = videoRef.current;
-    if (hasExternalVideo && v && isValidDuration(v.duration)) return v.duration;
+    if (hasExternalVideoRef.current && v && isValidDuration(v.duration)) return v.duration;
     if (isValidDuration(durationSec)) return durationSec;
     if (isValidDuration(snapshotRef.current?.state.durationSec)) {
       return snapshotRef.current!.state.durationSec;
     }
-    return defaultDurationSec;
-  }, [defaultDurationSec, durationSec, hasExternalVideo, videoRef]);
+    return defaultDurationSecRef.current;
+  }, [durationSec, videoRef]);
 
   const sendSeekWithAck = useCallback(
     (clampedPos: number) => {
@@ -1673,14 +1869,25 @@ export function useStudySyncClient({
       syncBuffersFromElement(video, snapshotRef.current?.state.durationSec);
       const snap = snapshotRef.current;
       if (snap && !isLocalDraggingRef.current) {
+        if (Number.isFinite(snap.state.playbackRate) && snap.state.playbackRate > 0) {
+          video.playbackRate = snap.state.playbackRate;
+        }
         const expected = computeExpectedPositionSec(snap.state, clockRef.current.serverNow());
         const maxDur = isValidDuration(video.duration) ? video.duration : expected;
         const target = clampNumber(expected, 0, maxDur);
-        if (Math.abs(video.currentTime - target) > 0.25) {
+        if (canSeekHtml5Video(video) && shouldSeekVideo(video.currentTime, target, 0.25)) {
           beginRemoteSuppression(createActionId(), 400);
           video.currentTime = target;
         }
         setCurrentTimeSec(target);
+        if (!snap.state.paused && video.paused && !video.ended && !autoplayBlockedRef.current) {
+          void attemptHtml5Play(video, target);
+          return;
+        }
+        if (snap.state.paused && !video.paused) {
+          beginRemoteSuppression(createActionId(), 350);
+          video.pause();
+        }
       }
       if (!video.paused && !video.ended) {
         startProgressRaf();
@@ -1688,7 +1895,26 @@ export function useStudySyncClient({
         stopProgressRaf();
       }
     },
-    [beginRemoteSuppression, startProgressRaf, stopProgressRaf, syncBuffersFromElement]
+    [attemptHtml5Play, beginRemoteSuppression, startProgressRaf, stopProgressRaf, syncBuffersFromElement]
+  );
+
+  const handleMediaCanPlay = useCallback(
+    (video: HTMLVideoElement) => {
+      syncBuffersFromElement(video, snapshotRef.current?.state.durationSec);
+      const snap = snapshotRef.current;
+      if (
+        snap &&
+        !snap.state.paused &&
+        video.paused &&
+        !video.ended &&
+        !autoplayBlockedRef.current &&
+        !isLocalDraggingRef.current
+      ) {
+        const expected = computeExpectedPositionSec(snap.state, clockRef.current.serverNow());
+        void attemptHtml5Play(video, expected);
+      }
+    },
+    [attemptHtml5Play, syncBuffersFromElement]
   );
 
   const handleMediaDurationChange = useCallback(
@@ -1725,13 +1951,14 @@ export function useStudySyncClient({
 
   const handleMediaPlay = useCallback(
     (video: HTMLVideoElement) => {
+      setAutoplayBlockedState(false);
       setMediaEnded(false);
       setMediaError(null);
       if (!video.paused && !video.ended) {
         startProgressRaf();
       }
     },
-    [startProgressRaf]
+    [setAutoplayBlockedState, startProgressRaf]
   );
 
   const handleMediaPause = useCallback(
@@ -1856,7 +2083,11 @@ export function useStudySyncClient({
     try {
       const qs = new URLSearchParams({ limit: '50' });
       if (oldestTs) qs.set('before', String(oldestTs));
-      const res = await fetch(`/api/rooms/${snap.roomCode}/messages?${qs.toString()}`);
+      const res = await fetch(`/api/rooms/${snap.roomCode}/messages?${qs.toString()}`, {
+        headers: snap.sessionToken
+          ? { Authorization: `Bearer ${snap.sessionToken}` }
+          : undefined,
+      });
       if (!res.ok) return;
       const data = (await res.json()) as { messages?: ChatMessage[]; hasMore?: boolean };
       const older = data.messages ?? [];
@@ -2166,6 +2397,8 @@ export function useStudySyncClient({
     bufferedRanges,
     mediaEnded,
     mediaError,
+    autoplayMuted,
+    autoplayBlocked,
     toastMessage,
     typingUsers,
     floatingReactions,
@@ -2177,6 +2410,8 @@ export function useStudySyncClient({
     serverNow: () => clockRef.current.serverNow(),
     dismissRoomFullNotice: () => setRoomFullNotice(null),
     showToast,
+    clearAutoplayMuted,
+    resumeBlockedPlayback,
     markAllNotificationsRead,
     joinOrCreate,
     leaveRoom,
@@ -2189,6 +2424,7 @@ export function useStudySyncClient({
     endTimelineDrag,
     requestSync,
     handleMediaLoadedMetadata,
+    handleMediaCanPlay,
     handleMediaDurationChange,
     handleMediaTimeUpdate,
     handleMediaProgress,

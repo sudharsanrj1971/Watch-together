@@ -375,6 +375,7 @@ export async function buildExtensionDist(opts?: {
     cwd: dirs.rootDir,
     env: {
       ...process.env,
+      NODE_ENV: 'production',
       VITE_EXTENSION_WS_URL: normalizedWs,
       EXTENSION_WS_URL: normalizedWs,
     },

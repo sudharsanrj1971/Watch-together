@@ -1,13 +1,54 @@
 import crypto from 'node:crypto';
 
-// Ephemeral secure fallback for local development when AUTH_SECRET is not set.
-// Production multi-instance deployments MUST set process.env.AUTH_SECRET.
+// Ephemeral secure fallback for local development/tests when AUTH_SECRET is not set.
+// Production deployments MUST set process.env.AUTH_SECRET (>= 32 chars).
 const EPHEMERAL_DEV_SECRET = crypto.randomBytes(32).toString('hex');
+const MIN_PRODUCTION_AUTH_SECRET_LENGTH = 32;
+const WEAK_SECRET_PATTERNS = new Set([
+  'changeme',
+  'change-me',
+  'secret',
+  'your_auth_secret',
+  'replace_me',
+  'dev-secret',
+  'test-secret',
+]);
+
+export function validateProductionAuthConfig(): void {
+  if (process.env.NODE_ENV !== 'production') return;
+  const envSecret = process.env.AUTH_SECRET?.trim() ?? '';
+  if (
+    envSecret.length < MIN_PRODUCTION_AUTH_SECRET_LENGTH ||
+    WEAK_SECRET_PATTERNS.has(envSecret.toLowerCase())
+  ) {
+    throw new Error(
+      `AUTH_SECRET must be configured with at least ${MIN_PRODUCTION_AUTH_SECRET_LENGTH} random characters when NODE_ENV=production.`
+    );
+  }
+}
 
 function getAuthSecret(): string {
   const envSecret = process.env.AUTH_SECRET?.trim();
+  if (envSecret && envSecret.length >= MIN_PRODUCTION_AUTH_SECRET_LENGTH) {
+    return envSecret;
+  }
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error(
+      `AUTH_SECRET must be set to at least ${MIN_PRODUCTION_AUTH_SECRET_LENGTH} characters in production.`
+    );
+  }
   if (envSecret && envSecret.length >= 16) return envSecret;
   return EPHEMERAL_DEV_SECRET;
+}
+
+export function extractBearerToken(
+  authHeader: string | string[] | undefined | null
+): string | null {
+  const raw = Array.isArray(authHeader) ? authHeader[0] : authHeader;
+  if (!raw || typeof raw !== 'string') return null;
+  const match = raw.match(/^Bearer\s+(.+)$/i);
+  const token = match?.[1]?.trim();
+  return token ? token : null;
 }
 
 export interface SignedSessionPayload {
@@ -77,8 +118,17 @@ export function verifySessionToken(token: string | undefined | null): SignedSess
   if (!safeEqual(sig, expectedSig)) return null;
   try {
     const parsed = JSON.parse(base64UrlDecode(body)) as SignedSessionPayload;
-    if (!parsed.sub || !parsed.roomCode || typeof parsed.exp !== 'number') return null;
-    if (parsed.exp < Math.floor(Date.now() / 1000)) return null;
+    if (
+      !parsed.sub ||
+      !parsed.roomCode ||
+      typeof parsed.iat !== 'number' ||
+      typeof parsed.exp !== 'number' ||
+      (parsed.role !== 'host' && parsed.role !== 'moderator' && parsed.role !== 'participant')
+    ) {
+      return null;
+    }
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (parsed.exp <= nowSec) return null;
     return parsed;
   } catch {
     return null;

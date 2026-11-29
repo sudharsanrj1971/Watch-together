@@ -320,13 +320,13 @@ async function runScenarioC_HighFrequencyBurstAndRateLimit() {
       type: 'join',
       name: 'BurstHost',
       maxCapacity: 100,
-      controlMode: 'host-only',
+      controlMode: 'everyone',
     });
     const { snapshot } = await snapP;
     const { clients } = await joinClientsBatched(srv.baseUrl, snapshot.roomCode, 49, 'BurstUser', 25);
     for (const c of clients) allSockets.push(c.socket);
 
-    // 1. 120ms-spaced drag seek burst from a non-host participant (8 steps)
+    // 1. 120ms-spaced drag seek burst from an authorized participant (8 steps)
     const dragger = clients[0].socket;
     const observers = [host, ...clients.slice(1).map((c) => c.socket)];
     const seekStepLatencies: number[] = [];
