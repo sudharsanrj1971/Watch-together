@@ -1,0 +1,80 @@
+name: Release Pipeline
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build, Package & Publish Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out tagged commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install dependencies reproducibly
+        run: |
+          npm ci --legacy-peer-deps
+          npm --prefix server ci
+          npm --prefix extension ci --legacy-peer-deps
+
+      - name: Run code validation & typechecks
+        run: |
+          npm run lint
+          npm --prefix server run typecheck
+          npm --prefix extension run typecheck
+
+      - name: Run automated test suite
+        run: |
+          npm --prefix server test
+          npm --prefix extension test
+
+      - name: Build production Chrome extension
+        run: npm run extension:build
+
+      - name: Validate extension Manifest V3 bundle
+        run: npm run extension:validate
+
+      - name: Package extension ZIP artifact
+        run: npm run extension:package
+
+      - name: Verify ZIP structure (confirm manifest.json at root)
+        run: |
+          ZIP_FILE=$(ls extension/release/watch-together-extension-*.zip | head -n 1)
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "Error: Extension ZIP file not found!"
+            exit 1
+          fi
+          echo "Inspecting ZIP file: $ZIP_FILE"
+          unzip -l "$ZIP_FILE" | grep -E "^\s+[0-9]+\s+.*manifest\.json$" || {
+            echo "Error: manifest.json missing from root of extension ZIP!"
+            exit 1
+          }
+          # Ensure generic names are also available for simple downloading
+          cp "$ZIP_FILE" extension/release/watch-together-extension.zip
+          sha256sum extension/release/watch-together-extension.zip > extension/release/watch-together-extension.sha256
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@c95fe1489396fe8a9eb872386ac5298e21703316 # v2.2.1
+        with:
+          name: Watch Together ${{ github.ref_name }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          files: |
+            extension/release/*.zip
+            extension/release/*.sha256

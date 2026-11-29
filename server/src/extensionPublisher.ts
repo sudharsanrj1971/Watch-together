@@ -342,7 +342,8 @@ export function validateExtensionBundle(distDir: string): ExtensionValidationRes
 }
 
 export function normalizeExtensionWsUrl(rawUrl: string | undefined): string {
-  const fallback = 'ws://localhost:3000/ws';
+  const isProd = process.env.NODE_ENV === 'production';
+  const fallback = isProd ? '' : 'ws://localhost:3000/ws';
   if (!rawUrl) return fallback;
   const trimmed = rawUrl.trim();
   if (!trimmed) return fallback;
@@ -368,7 +369,7 @@ export async function buildExtensionDist(opts?: {
   const viteBin = path.join(dirs.rootDir, 'node_modules', 'vite', 'bin', 'vite.js');
   const configPath = path.join(dirs.extensionDir, 'vite.config.ts');
   const normalizedWs = normalizeExtensionWsUrl(
-    opts?.defaultServerUrl ?? process.env.EXTENSION_WS_URL ?? process.env.APP_URL
+    opts?.defaultServerUrl ?? process.env.VITE_EXTENSION_WS_URL ?? process.env.EXTENSION_WS_URL ?? process.env.APP_URL
   );
 
   await execFileAsync(process.execPath, [viteBin, 'build', dirs.extensionDir, '--config', configPath], {
@@ -408,7 +409,7 @@ export async function packageExtensionZip(opts?: {
   }
 
   const defaultServerUrl = normalizeExtensionWsUrl(
-    opts?.defaultServerUrl ?? process.env.EXTENSION_WS_URL ?? process.env.APP_URL
+    opts?.defaultServerUrl ?? process.env.VITE_EXTENSION_WS_URL ?? process.env.EXTENSION_WS_URL ?? process.env.APP_URL
   );
 
   const entries: ZipEntryInput[] = [];

@@ -1,0 +1,57 @@
+name: CI Pipeline
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate-and-test:
+    name: Lint, Test & Build Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: |
+          npm ci --legacy-peer-deps
+          npm --prefix server ci
+          npm --prefix extension ci --legacy-peer-deps
+
+      - name: Run code validation & typechecks
+        run: |
+          npm run lint
+          npm --prefix server run typecheck
+          npm --prefix extension run typecheck
+
+      - name: Run backend & room coordination tests
+        run: npm --prefix server test
+
+      - name: Run Chrome extension unit tests
+        run: npm --prefix extension test
+
+      - name: Build web application
+        run: npm run build
+
+      - name: Build server distribution
+        run: npm --prefix server run build
+
+      - name: Build production Chrome extension
+        run: npm run extension:build
+
+      - name: Validate extension Manifest V3 compliance & assets
+        run: npm run extension:validate

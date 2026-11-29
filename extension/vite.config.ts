@@ -3,11 +3,22 @@ import path from 'node:path';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { build as esbuild } from 'esbuild';
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 
-function buildContentAndCopyManifest() {
+function buildContentAndCopyManifest(isProd: boolean, wsUrl: string) {
   return {
     name: 'watch-together-extension-postbuild',
+    buildStart() {
+      if (isProd) {
+        if (!wsUrl || !wsUrl.trim()) {
+          throw new Error('Set VITE_EXTENSION_WS_URL to your deployed wss:// server before building a release.');
+        }
+        const trimmed = wsUrl.trim();
+        if (!trimmed.startsWith('wss://')) {
+          throw new Error('Set VITE_EXTENSION_WS_URL to your deployed wss:// server before building a release.');
+        }
+      }
+    },
     async closeBundle() {
       const distDir = path.resolve(import.meta.dirname, 'dist');
       const manifestSrc = path.resolve(import.meta.dirname, 'manifest.json');
@@ -24,10 +35,12 @@ function buildContentAndCopyManifest() {
         outfile: path.join(distDir, 'content.js'),
       });
 
-      const defaultServerUrl =
-        process.env.VITE_EXTENSION_WS_URL ||
-        process.env.EXTENSION_WS_URL ||
-        'ws://localhost:3000/ws';
+      const defaultServerUrl = wsUrl && wsUrl.trim()
+        ? wsUrl.trim()
+        : isProd
+          ? ''
+          : 'ws://localhost:3000/ws';
+
       fs.writeFileSync(
         path.join(distDir, 'config.json'),
         JSON.stringify({ defaultServerUrl }, null, 2) + '\n',
@@ -37,9 +50,24 @@ function buildContentAndCopyManifest() {
   };
 }
 
-export default defineConfig({
-  base: './',
-  plugins: [react(), tailwindcss(), buildContentAndCopyManifest()],
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, process.cwd(), '');
+  const isProd = process.env.NODE_ENV === 'production';
+  const wsUrl = process.env.VITE_EXTENSION_WS_URL || env.VITE_EXTENSION_WS_URL || process.env.EXTENSION_WS_URL || env.EXTENSION_WS_URL || '';
+
+  if (isProd) {
+    if (!wsUrl || !wsUrl.trim()) {
+      throw new Error('Set VITE_EXTENSION_WS_URL to your deployed wss:// server before building a release.');
+    }
+    const trimmed = wsUrl.trim();
+    if (!trimmed.startsWith('wss://')) {
+      throw new Error('Set VITE_EXTENSION_WS_URL to your deployed wss:// server before building a release.');
+    }
+  }
+
+  return {
+    base: './',
+    plugins: [react(), tailwindcss(), buildContentAndCopyManifest(isProd, wsUrl)],
   publicDir: 'public',
   build: {
     outDir: 'dist',
@@ -60,4 +88,5 @@ export default defineConfig({
       },
     },
   },
+};
 });

@@ -28,7 +28,12 @@ export class BackgroundSyncEngine {
   private clock = new ClockSyncManager({ initialRounds: 8, keepBestCount: 5, emaAlpha: 0.25 });
 
   private phase: ConnectionPhase = 'disconnected';
-  private serverUrl = 'ws://localhost:3000/ws';
+  private serverUrl =
+    (import.meta as unknown as { env?: Record<string, string | undefined> }).env
+      ?.VITE_EXTENSION_WS_URL ||
+    ((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV
+      ? 'ws://localhost:3000/ws'
+      : '');
   private displayName = 'Guest';
   private activeRoomCode: string | null = null;
   private sessionToken: string | null = null;

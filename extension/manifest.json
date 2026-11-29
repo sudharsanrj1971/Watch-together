@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "minimum_chrome_version": "116",
   "description": "Watch movies, live sports, YouTube, and streams together in low-latency sync with real-time chat and reactions.",
-  "homepage_url": "https://github.com/google-ai-studio/watch-together",
+  "homepage_url": "https://github.com/sudharsanrj1971/Watch-together",
   "permissions": [
     "activeTab",
     "storage",

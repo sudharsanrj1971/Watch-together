@@ -744,6 +744,16 @@ export function attachStudySyncBackend(
     res.type('text/markdown; charset=utf-8').send(fs.readFileSync(privacyPath, 'utf8'));
   });
 
+  app.get('/api/env.example', (_req, res) => {
+    const { rootDir } = resolveExtensionDirs();
+    const envPath = path.join(rootDir, '.env.example');
+    if (!fs.existsSync(envPath)) {
+      res.status(404).type('text/plain').send('Environment template not found.');
+      return;
+    }
+    res.attachment('.env.example').type('text/plain; charset=utf-8').send(fs.readFileSync(envPath, 'utf8'));
+  });
+
   const heartbeatTimer = setInterval(() => {
     for (const client of wss.clients) {
       const transport = wsTransportMap.get(client);

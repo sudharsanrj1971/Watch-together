@@ -30,9 +30,12 @@ import { VideoTimelineStrip } from './components/VideoTimelineStrip.tsx';
 
 type ActiveTab = 'notes' | 'doubts' | 'chat' | 'members' | 'summary' | 'settings';
 
+const isDev = Boolean(
+  (import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV
+);
 const BUILD_DEFAULT_WS_URL =
   (import.meta as unknown as { env?: Record<string, string | undefined> }).env
-    ?.VITE_EXTENSION_WS_URL || 'ws://localhost:3000/ws';
+    ?.VITE_EXTENSION_WS_URL || (isDev ? 'ws://localhost:3000/ws' : '');
 
 const DEFAULT_PREFS: UserPreferences = {
   displayName: 'Guest',
