@@ -65,7 +65,8 @@ export class BackgroundSyncEngine {
 
   private initAlarms(): void {
     if (typeof chrome !== 'undefined' && chrome.alarms) {
-      chrome.alarms.create('watch_together_keepalive', { periodInMinutes: 0.4 });
+      // Manifest V3 requires minimum 1 minute in released extensions to avoid warnings/throttling
+      chrome.alarms.create('watch_together_keepalive', { periodInMinutes: 1 });
       chrome.alarms.onAlarm.addListener((alarm) => {
         if (alarm.name === 'watch_together_keepalive') {
           if (this.ws && this.ws.readyState === WebSocket.OPEN) {
@@ -98,8 +99,22 @@ export class BackgroundSyncEngine {
     port.onDisconnect.addListener(() => {
       if (this.contentPorts.get(tabId) === port) {
         this.contentPorts.delete(tabId);
+        if (this.activeTabId === tabId) {
+          this.activeTabId = null;
+          this.videoInfo = null;
+          this.pushStatusToSidePanel();
+        }
       }
     });
+  }
+
+  public handleTabRemoved(tabId: number): void {
+    this.contentPorts.delete(tabId);
+    if (this.activeTabId === tabId) {
+      this.activeTabId = null;
+      this.videoInfo = null;
+      this.pushStatusToSidePanel();
+    }
   }
 
   public setActiveTabId(tabId: number): void {
@@ -294,6 +309,14 @@ export class BackgroundSyncEngine {
   private scheduleReconnect(): void {
     if (this.userInitiatedDisconnect || !this.activeRoomCode) return;
     if (this.reconnectTimer) return;
+    if (this.reconnectAttempt >= 15) {
+      this.phase = 'disconnected';
+      this.lastError = 'Unable to reconnect to sync server. Check network connection or rejoin room.';
+      this.reconnectAttempt = 0;
+      this.stopTimers();
+      this.pushStatusToSidePanel();
+      return;
+    }
     this.phase = 'reconnecting';
     this.pushStatusToSidePanel();
 
@@ -1044,9 +1067,21 @@ export class BackgroundSyncEngine {
           if (tab?.id) {
             this.activeTabId = tab.id;
             try {
-              if (tab.url && !tab.url.startsWith('chrome://')) {
+              if (tab.url) {
                 const urlObj = new URL(tab.url);
-                await chrome.permissions.request({ origins: [`${urlObj.protocol}//${urlObj.host}/*`] });
+                if (urlObj.protocol !== 'http:' && urlObj.protocol !== 'https:') {
+                  throw new Error(`Cannot attach to internal or system page (${urlObj.protocol})`);
+                }
+                if (chrome.permissions?.contains) {
+                  const hasPerm = await chrome.permissions.contains({
+                    origins: [`${urlObj.protocol}//${urlObj.host}/*`],
+                  });
+                  if (!hasPerm && chrome.permissions.request) {
+                    await chrome.permissions
+                      .request({ origins: [`${urlObj.protocol}//${urlObj.host}/*`] })
+                      .catch(() => {});
+                  }
+                }
               }
               await chrome.scripting.executeScript({
                 target: { tabId: tab.id },

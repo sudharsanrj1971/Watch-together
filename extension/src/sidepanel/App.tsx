@@ -223,7 +223,27 @@ export default function App() {
           onSavePrefs={savePrefs}
           onCreateRoom={handleCreateRoom}
           onJoinRoom={handleJoinRoom}
-          onAttachActiveTab={() => sendToOffscreen({ type: 'attach_active_tab' })}
+          onAttachActiveTab={async () => {
+            if (typeof chrome !== 'undefined' && chrome.tabs && chrome.permissions) {
+              try {
+                const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+                const tab = tabs[0];
+                if (tab?.url) {
+                  const urlObj = new URL(tab.url);
+                  if (urlObj.protocol === 'http:' || urlObj.protocol === 'https:') {
+                    const origin = `${urlObj.protocol}//${urlObj.host}/*`;
+                    const hasPerm = await chrome.permissions.contains({ origins: [origin] });
+                    if (!hasPerm) {
+                      await chrome.permissions.request({ origins: [origin] });
+                    }
+                  }
+                }
+              } catch {
+                // Background engine will handle fallback/error reporting
+              }
+            }
+            sendToOffscreen({ type: 'attach_active_tab' });
+          }}
         />
       </div>
     );

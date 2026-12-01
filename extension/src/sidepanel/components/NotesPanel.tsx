@@ -58,7 +58,7 @@ export function NotesPanel({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `studysync-${snapshot.roomCode.toLowerCase()}-notes.md`;
+    a.download = `watchtogether-${snapshot.roomCode.toLowerCase()}-notes.md`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
