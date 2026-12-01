@@ -234,12 +234,29 @@ export default function App() {
                     const origin = `${urlObj.protocol}//${urlObj.host}/*`;
                     const hasPerm = await chrome.permissions.contains({ origins: [origin] });
                     if (!hasPerm) {
-                      await chrome.permissions.request({ origins: [origin] });
+                      const granted = await chrome.permissions.request({ origins: [origin] });
+                      if (!granted) {
+                        setStatus((prev) => ({
+                          ...prev,
+                          lastError: 'Permission to access this website was declined.',
+                        }));
+                        return;
+                      }
                     }
+                  } else {
+                    setStatus((prev) => ({
+                      ...prev,
+                      lastError: `Cannot attach to internal or system page (${urlObj.protocol})`,
+                    }));
+                    return;
                   }
                 }
-              } catch {
-                // Background engine will handle fallback/error reporting
+              } catch (err) {
+                setStatus((prev) => ({
+                  ...prev,
+                  lastError: err instanceof Error ? err.message : 'Unable to request permission.',
+                }));
+                return;
               }
             }
             sendToOffscreen({ type: 'attach_active_tab' });

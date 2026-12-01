@@ -65,6 +65,24 @@ test('Manifest V3 validation for Chrome and Edge compliance', () => {
   assert.equal(manifest.content_scripts[0]?.js?.[0], 'content.js');
 });
 
+test('PRIVACY.md matches manifest permissions exactly with no offscreen references', () => {
+  const privacyPath = path.resolve(import.meta.dirname, '../../../../PRIVACY.md');
+  assert.ok(fs.existsSync(privacyPath), 'PRIVACY.md must exist in root repository');
+  const privacyContent = fs.readFileSync(privacyPath, 'utf8');
+
+  // Must NOT reference offscreen
+  assert.ok(!privacyContent.toLowerCase().includes('offscreen'), 'PRIVACY.md must not reference offscreen');
+
+  // Must justify all permissions from manifest
+  assert.ok(privacyContent.includes('`activeTab`'), 'PRIVACY.md must justify activeTab');
+  assert.ok(privacyContent.includes('`storage`'), 'PRIVACY.md must justify storage');
+  assert.ok(privacyContent.includes('`sidePanel`'), 'PRIVACY.md must justify sidePanel');
+  assert.ok(privacyContent.includes('`scripting`'), 'PRIVACY.md must justify scripting');
+  assert.ok(privacyContent.includes('`alarms`'), 'PRIVACY.md must justify alarms');
+  assert.ok(privacyContent.includes('*://*.youtube.com/*'), 'PRIVACY.md must justify YouTube host permission');
+  assert.ok(privacyContent.includes('optional_host_permissions') || privacyContent.includes('Optional Host Permissions'), 'PRIVACY.md must explain optional host permissions');
+});
+
 test('Protocol validation differentiates web pages from internal browser pages (Chrome & Edge)', () => {
   // Safe web URLs that can be attached to
   assert.equal(isSafeHttpUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), true);

@@ -352,6 +352,7 @@ export function normalizeExtensionWsUrl(rawUrl: string | undefined): string {
     if (parsed.protocol === 'http:') parsed.protocol = 'ws:';
     if (parsed.protocol === 'https:') parsed.protocol = 'wss:';
     if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') return fallback;
+    if (isProd && parsed.protocol !== 'wss:') return '';
     if (!parsed.pathname || parsed.pathname === '/') {
       parsed.pathname = '/ws';
     }

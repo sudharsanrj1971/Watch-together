@@ -61,6 +61,7 @@ export class BackgroundSyncEngine {
 
   constructor() {
     this.initAlarms();
+    this.restorePersistedSession();
   }
 
   private initAlarms(): void {
@@ -71,6 +72,63 @@ export class BackgroundSyncEngine {
         if (alarm.name === 'watch_together_keepalive') {
           if (this.ws && this.ws.readyState === WebSocket.OPEN) {
             this.sendWs({ type: 'ping', t0: Date.now(), rtt: this.clock.getRttMs() ?? undefined });
+          }
+        }
+      });
+    }
+  }
+
+  private persistActiveSession(): void {
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      if (this.activeRoomCode && this.sessionToken) {
+        chrome.storage.local.set({
+          watchtogether_session: {
+            activeRoomCode: this.activeRoomCode,
+            sessionToken: this.sessionToken,
+            displayName: this.displayName,
+            serverUrl: this.serverUrl,
+            savedAt: Date.now(),
+          },
+        });
+      }
+    }
+  }
+
+  private clearPersistedSession(): void {
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      chrome.storage.local.remove('watchtogether_session');
+    }
+  }
+
+  private restorePersistedSession(): void {
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      chrome.storage.local.get(['watchtogether_session'], (res) => {
+        const session = res?.watchtogether_session as
+          | {
+              activeRoomCode?: string;
+              sessionToken?: string;
+              displayName?: string;
+              serverUrl?: string;
+              savedAt?: number;
+            }
+          | undefined;
+
+        if (
+          session?.activeRoomCode &&
+          session?.sessionToken &&
+          this.phase === 'disconnected' &&
+          !this.userInitiatedDisconnect
+        ) {
+          const ageMs = Date.now() - (session.savedAt ?? 0);
+          if (ageMs < 6 * 60 * 60 * 1000) {
+            this.activeRoomCode = session.activeRoomCode;
+            this.sessionToken = session.sessionToken;
+            if (session.displayName) this.displayName = session.displayName;
+            if (session.serverUrl) this.serverUrl = session.serverUrl;
+            this.logDebug('Restored session from chrome.storage, reconnecting:', this.activeRoomCode);
+            this.scheduleReconnect();
+          } else {
+            this.clearPersistedSession();
           }
         }
       });
@@ -389,6 +447,7 @@ export class BackgroundSyncEngine {
         this.phase = this.clock.isCalibrated() ? 'connected' : 'calibrating';
         this.applySnapshotToContent(msg.snapshot);
         this.pushStatusToSidePanel();
+        this.persistActiveSession();
         break;
       }
 
@@ -716,6 +775,7 @@ export class BackgroundSyncEngine {
 
       case 'waiting_room_rejected': {
         this.userInitiatedDisconnect = true;
+        this.clearPersistedSession();
         this.activeRoomCode = null;
         this.sessionToken = null;
         this.snapshot = null;
@@ -730,6 +790,7 @@ export class BackgroundSyncEngine {
 
       case 'room_ended': {
         this.userInitiatedDisconnect = true;
+        this.clearPersistedSession();
         this.activeRoomCode = null;
         this.sessionToken = null;
         this.snapshot = null;
@@ -753,6 +814,7 @@ export class BackgroundSyncEngine {
           !this.snapshot;
         if (fatalRemoved || fatalJoinError) {
           this.userInitiatedDisconnect = true;
+          this.clearPersistedSession();
           this.activeRoomCode = null;
           this.sessionToken = null;
           if (fatalRemoved) this.snapshot = null;
@@ -832,8 +894,15 @@ export class BackgroundSyncEngine {
 
     socket.onmessage = (event) => {
       if (this.ws !== socket || typeof event.data !== 'string') return;
+      if (event.data.length > 131072) {
+        this.logDebug('Incoming payload exceeded 128KB limit, discarding');
+        return;
+      }
       try {
         const parsed = JSON.parse(event.data) as ServerWireMessage;
+        if (!parsed || typeof parsed !== 'object' || typeof parsed.type !== 'string') {
+          return;
+        }
         this.handleServerMessage(parsed);
       } catch (err) {
         this.logDebug('Failed to parse server message', err);
@@ -949,6 +1018,7 @@ export class BackgroundSyncEngine {
       }
       case 'leave_room': {
         this.userInitiatedDisconnect = true;
+        this.clearPersistedSession();
         this.sendWs({ type: 'leave' });
         this.stopTimers();
         this.closeSocketSafely(this.ws);
@@ -1076,10 +1146,8 @@ export class BackgroundSyncEngine {
                   const hasPerm = await chrome.permissions.contains({
                     origins: [`${urlObj.protocol}//${urlObj.host}/*`],
                   });
-                  if (!hasPerm && chrome.permissions.request) {
-                    await chrome.permissions
-                      .request({ origins: [`${urlObj.protocol}//${urlObj.host}/*`] })
-                      .catch(() => {});
+                  if (!hasPerm) {
+                    throw new Error('Permission to access this website was not granted.');
                   }
                 }
               }

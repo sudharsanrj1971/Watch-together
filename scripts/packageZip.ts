@@ -13,6 +13,13 @@ async function main() {
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   const version = manifest.version;
   const wsUrl = process.env.VITE_EXTENSION_WS_URL || process.env.EXTENSION_WS_URL;
+  const isProd = process.env.NODE_ENV === 'production';
+  if (isProd) {
+    if (!wsUrl || !wsUrl.trim().startsWith('wss://')) {
+      console.error('Error: Set VITE_EXTENSION_WS_URL to your deployed wss:// server before building a release.');
+      process.exit(1);
+    }
+  }
 
   const artifact = await packageExtensionZip({
     defaultServerUrl: wsUrl,

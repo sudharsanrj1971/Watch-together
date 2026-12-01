@@ -30,7 +30,7 @@ Watch Together is an open-source real-time video synchronization platform and Ch
 
 ### Permissions & Video Sites
 - **YouTube**: The extension attaches automatically (`*://*.youtube.com/*` is pre-configured).
-- **Other Video Sites (Netflix, Twitch, Vimeo, HTML5)**: The first time you click **"Attach to Tab"** on a non-YouTube site, your browser will prompt for permission to access that site (utilizing Chrome Manifest V3 `optional_host_permissions`).
+- **Supported HTML5 Video Pages**: The first time you click **"Attach to Tab"** on a non-YouTube video page, your browser will prompt for permission to access that site (utilizing Manifest V3 `optional_host_permissions`).
 
 ---
 
@@ -46,14 +46,18 @@ npm run build
 ```
 This compiles the extension into `extension/dist/`.
 
-### From the Project Root:
-```bash
-# Production build (requires VITE_EXTENSION_WS_URL)
-VITE_EXTENSION_WS_URL=wss://your-server.example.com/ws npm run extension:build
+### Packaging for Microsoft Edge Add-ons Store & Production Releases:
+Production releases enforce secure WebSocket connections (`wss://`). The build will automatically fail if `VITE_EXTENSION_WS_URL` is omitted or does not use `wss://`.
 
-# Build and package release zip
-VITE_EXTENSION_WS_URL=wss://your-server.example.com/ws npm run extension:zip
+```bash
+# Set your deployed production sync endpoint and package the release ZIP:
+VITE_EXTENSION_WS_URL=wss://your-domain.example.com/ws npm run extension:zip
 ```
+
+The resulting package is written to:
+`extension/release/watch-together-extension-v<version>.zip`
+
+The ZIP archive contains `manifest.json` at the root level and is ready for direct upload to **Microsoft Partner Center (Edge Add-ons)** or Chrome Web Store.
 
 ### Loading the Unpacked Extension in Chrome or Edge:
 1. Open `chrome://extensions` (Chrome/Brave) or `edge://extensions` (Edge).

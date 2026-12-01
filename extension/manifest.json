@@ -4,7 +4,7 @@
   "short_name": "WatchTogether",
   "version": "1.0.0",
   "minimum_chrome_version": "116",
-  "description": "Watch movies, live sports, YouTube, and streams together in low-latency sync with real-time chat and reactions.",
+  "description": "Watch videos together in low-latency sync with live chat. Works with YouTube and HTML5 video pages.",
   "homepage_url": "https://github.com/sudharsanrj1971/Watch-together",
   "permissions": [
     "activeTab",
